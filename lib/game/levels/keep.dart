@@ -26,7 +26,7 @@ LevelSpec keepOfTheVeryTallKing() {
   // Merlons on the left; on the right, the jester's diving board, held
   // down by one stone and sticking out over the drop.
   keep.put(BlockKind.stoneCube, -3.3, 1.2, wall);
-  keep.put(BlockKind.stoneCube, -1.5, 1.2, wall);
+  keep.put(BlockKind.stoneCube, -2.1, 1.2, wall);
   keep.put(BlockKind.stoneCube, 1.5, 1.2, wall);
   keep.put(BlockKind.woodPlankLong, 3.4, 1.2, wall);
   keep.put(BlockKind.stoneCube, 2.5, 1.4, wall);
@@ -45,6 +45,11 @@ LevelSpec keepOfTheVeryTallKing() {
   keep.put(BlockKind.woodPost, -0.4, 5.6, tower);
   keep.put(BlockKind.woodPost, 0.4, 5.6, tower);
   keep.put(BlockKind.woodPlankShort, 0, 7.2, tower);
+  // Buttress stones against its feet, and two crates behind the wall.
+  keep.put(BlockKind.stoneCube, -1.5, 0, tower);
+  keep.put(BlockKind.stoneCube, 1.5, 0, tower);
+  keep.put(BlockKind.woodCube, 2.6, 0, 0.2);
+  keep.put(BlockKind.woodCube, 2.6, 0.6, 0.2);
 
   // A roofed guard tower at the back left and a store at the back right.
   const back = -1.9;
@@ -62,7 +67,7 @@ LevelSpec keepOfTheVeryTallKing() {
 
   keep.stand(VillagerKind.king, 0, 7.4, tower);
   keep.stand(VillagerKind.jester, 4.3, 1.4, wall);
-  keep.stand(VillagerKind.knight, -2.4, 1.2, wall);
+  keep.stand(VillagerKind.knight, 0, 0, wall);
   keep.stand(VillagerKind.knight, -2.0, 1.9, back);
 
   // Left outwork: a stone guard hut with a wooden loft.
@@ -101,10 +106,16 @@ LevelSpec keepOfTheVeryTallKing() {
     blocks: level.blocks,
     villagers: level.villagers,
     statics: level.statics,
-    maxShots: 9,
-    threeStarShots: 4,
-    twoStarShots: 6,
-    focus: vm.Vector3(0, 5.2, -26.5),
-    focusRadius: 9.5,
+    // From the search: the three groups are too far apart for one rock to
+    // reach two of them, and the best sequence found takes four rocks (one
+    // of them lobbed at 30 degrees, and it needs luck); five at the default
+    // elevation, six without luck. A player who aims at each villager in
+    // turn needs seven; sloppy play needs nine (median of 200 games),
+    // eleven at the 80th percentile.
+    maxShots: 12,
+    threeStarShots: 5,
+    twoStarShots: 7,
+    focus: vm.Vector3(0, 5.4, -26),
+    focusRadius: 10,
   );
 }

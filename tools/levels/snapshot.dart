@@ -72,8 +72,13 @@ double _lit(vm.Vector3 n) {
 String _panel(GameSim sim, LevelSpec spec, _Camera camera, double x0) {
   final faces = <_Face>[];
 
-  void quad(List<vm.Vector3> pts, vm.Vector3 normal, (int, int, int) rgb,
-      double opacity, {bool cull = true}) {
+  void quad(
+    List<vm.Vector3> pts,
+    vm.Vector3 normal,
+    (int, int, int) rgb,
+    double opacity, {
+    bool cull = true,
+  }) {
     final center = pts.reduce((a, b) => a + b) / pts.length.toDouble();
     if (cull && (center - camera.eye).dot(normal) > 0) return;
     faces.add(
@@ -248,9 +253,9 @@ String _panel(GameSim sim, LevelSpec spec, _Camera camera, double x0) {
       (
         face.depth,
         '<polygon points="${face.points.map((p) {
-          final (x, y) = camera.project(p);
-          return '${(x0 + x).toStringAsFixed(1)},${y.toStringAsFixed(1)}';
-        }).join(' ')}" fill="${face.fill}" fill-opacity="${face.opacity}" '
+              final (x, y) = camera.project(p);
+              return '${(x0 + x).toStringAsFixed(1)},${y.toStringAsFixed(1)}';
+            }).join(' ')}" fill="${face.fill}" fill-opacity="${face.opacity}" '
             '${face.stroke == null ? '' : 'stroke="${face.stroke}" stroke-width="0.7"'}/>',
       ),
     ...villagerDraws,

@@ -3,8 +3,9 @@
 /// The four launch levels live in lib/game/levels, one file each, written
 /// with the small [LevelBuilder] kit. Every block starts exactly in contact
 /// with what it rests on (no gaps, no overlaps), which is what keeps a
-/// level still; test/levels proves it for each of them, together with a
-/// recorded solution.
+/// level still; test/levels proves it for each of them, together with
+/// recorded solutions, and tools/levels holds the search that the star
+/// thresholds come from.
 library;
 
 import 'contract/level_spec.dart';
@@ -18,16 +19,11 @@ export 'levels/level_builder.dart';
 
 abstract final class Levels {
   /// All levels in play order.
-  static List<LevelSpec> all() => [firstFling(), tipsyTowers()];
-
-  /// Levels still being designed: loadable by the search tool, not played.
-  static List<LevelSpec> drafts() => [
-    tipsy_towers.tipsyTowers(variant: 1),
-    tipsy_towers.tipsyTowers(variant: 2),
-    tipsy_towers.tipsyTowers(variant: 3),
-    tipsy_towers.tipsyTowers(variant: 4),
-    glasshouse.glasshouse(),
-    keep.keepOfTheVeryTallKing(),
+  static List<LevelSpec> all() => [
+    firstFling(),
+    tipsyTowers(),
+    theGlasshouse(),
+    keepOfTheVeryTallKing(),
   ];
 
   /// Looks a level up by [LevelSpec.id] in [levels] (default [all]).
@@ -41,8 +37,16 @@ abstract final class Levels {
   /// Level 1. A wide-shouldered wooden house: almost any hit topples it.
   static LevelSpec firstFling() => first_fling.firstFling();
 
-  /// Level 2. Two tall towers joined by a plank.
+  /// Level 2. Two towers that lean on each other: fell one and the other
+  /// follows.
   static LevelSpec tipsyTowers() => tipsy_towers.tipsyTowers();
+
+  /// Level 3. A glass hall between two stone-cornered wings, with two
+  /// crates of fireworks.
+  static LevelSpec theGlasshouse() => glasshouse.glasshouse();
+
+  /// Level 4. A castle on a rock with an outwork on either side.
+  static LevelSpec keepOfTheVeryTallKing() => keep.keepOfTheVeryTallKing();
 
   // ---------------------------------------------------------- test levels
 

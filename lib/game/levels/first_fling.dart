@@ -44,10 +44,14 @@ LevelSpec firstFling() {
     tagline: 'A wobbly welcome.',
     blocks: level.blocks,
     villagers: level.villagers,
+    // From tools/levels/level_search.dart: one rock in ten on a grid over
+    // the house clears it; a player who aims at each villager in turn needs
+    // three; sloppy play needs three (median of 200 games), four at the
+    // 90th percentile.
     maxShots: 4,
     threeStarShots: 1,
     twoStarShots: 2,
-    focus: vm.Vector3(0, 2.4, z),
+    focus: vm.Vector3(0, 2.6, z),
     focusRadius: 5,
   );
 }

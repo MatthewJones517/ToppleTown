@@ -5,6 +5,11 @@
 //   LEVEL=first_fling MODE=careless N=60 SEED=1 OUT=out.json \
 //       flutter test tools/levels/level_search.dart
 //
+// Several runs at once: write a JSON list of such settings to a file and
+//   JOBS=jobs.json flutter test -j 8 tools/levels/job_*.dart
+// (starting several "flutter test" commands side by side does not work on
+// Windows: they fight over the native physics library).
+//
 // Environment:
 //   LEVEL   level id (default: the first registry level)
 //   MODE    stability  untouched for SECONDS (default 20): drift, sleep, hurt
@@ -12,15 +17,36 @@
 //                      is aimed at a random standing villager (sometimes a
 //                      random block) with aiming error, mostly at the
 //                      default elevation. Reports the rocks needed.
+//           methodical one game by a player who aims exactly at the first
+//                      villager still standing, at the default elevation
+//                      when a pull reaches it there, until none is left.
+//                      WAIT is a pause in seconds before every rock.
 //           best       beam search for the shortest clearing sequence. Each
 //                      step tries a rock at every villager and block at a
 //                      few elevations. SHARD/SHARDS split the first rock.
+//                      MIN_DEPTH keeps going to that many rocks even when a
+//                      shorter clearance was found.
+//           pick       replay the clearing sequences of a "best" run (IN,
+//                      its JSON; LENGTH picks those of one length) in N
+//                      variants each and rank them by how often they still
+//                      clear, to choose one worth recording.
 //           play       fire SHOTS ("yaw/pitch/power;yaw/pitch/power") and
 //                      print every report. REPEAT plays it again to check
 //                      the simulation repeats itself.
-//           robust     play SHOTS N times with small aiming error added and
-//                      report how often it still clears within its length
-//                      (+EXTRA rocks).
+//           robust     play SHOTS in N variants (see playVariant: exact,
+//                      exact after pauses, then with small aiming error and
+//                      random pauses) and report how often it still clears
+//                      within its length (+EXTRA rocks).
+//           next       after SHOTS (may be empty), try one more rock at every
+//                      villager and block at PITCHES, each in N variants,
+//                      and rank them by the villagers left in the worst
+//                      variant. Run it once per rock to build a sequence
+//                      that does not depend on luck. SHARD/SHARDS split it.
+//           scan       after SHOTS (may be empty), try one more rock at every
+//                      point of a yaw by power grid at PITCH (default 20)
+//                      and print how many villagers each knocks out. The
+//                      grid covers the level unless YAW0, YAW1, YAW_STEP,
+//                      P0, P1, P_STEP say otherwise. SHARD/SHARDS split it.
 //           look       fire SHOTS (may be empty) and save SVG pictures of
 //                      the level to DIR: before, a few moments after the
 //                      last rock lands, and at rest (see snapshot.dart).
@@ -41,8 +67,10 @@ import 'package:vector_math/vector_math.dart' as vm;
 import '../../test/support/level_runner.dart';
 import 'snapshot.dart';
 
-String env(String name, [String fallback = '']) =>
-    Platform.environment[name] ?? fallback;
+/// Settings of this run: the environment, or one job of a JOBS file.
+Map<String, String> settings = Platform.environment;
+
+String env(String name, [String fallback = '']) => settings[name] ?? fallback;
 int envInt(String name, int fallback) => int.tryParse(env(name)) ?? fallback;
 double envDouble(String name, double fallback) =>
     double.tryParse(env(name)) ?? fallback;
@@ -64,7 +92,7 @@ LevelSpec withShots(LevelSpec s, int maxShots) => LevelSpec(
 
 LevelSpec findLevel(String id) {
   final extras = [Levels.testMeadow(), Levels.testCliff(), Levels.testTnt()];
-  final all = [...Levels.all(), ...Levels.drafts(), ...extras];
+  final all = [...Levels.all(), ...extras];
   if (id.isEmpty) return all.first;
   return all.firstWhere(
     (level) => level.id == id,
@@ -144,13 +172,22 @@ class Outcome {
       'kills $killsPerShot displaced $displaced broken $broken';
 }
 
-Future<Outcome> playAims(LevelSpec spec, List<SlingAim> aims) async {
+/// Plays [aims] in order. [waits] are the seconds the player takes before
+/// each rock (none when left out): the level is at rest then, but a pile
+/// goes on creeping by fractions of a millimetre, and that is enough to
+/// change how a marginal collapse goes.
+Future<Outcome> playAims(
+  LevelSpec spec,
+  List<SlingAim> aims, {
+  List<double>? waits,
+}) async {
   final runner = await LevelRunner.load(withShots(spec, 30));
   try {
     final shots = <ShotReport>[];
-    for (final aim in aims) {
+    for (var i = 0; i < aims.length; i++) {
       if (runner.sim.phase != SimPhase.ready) break;
-      shots.add(await runner.fireAim(aim));
+      if (waits != null && waits[i] > 0) await runner.advance(waits[i]);
+      shots.add(await runner.fireAim(aims[i]));
     }
     final sim = runner.sim;
     return Outcome(
@@ -170,13 +207,64 @@ Future<Outcome> playAims(LevelSpec spec, List<SlingAim> aims) async {
   }
 }
 
-void main() {
+/// One of the ways a player might deliver [aims]. Variant 0 is exact and
+/// without pauses, variant 1 exact with a six second pause before every
+/// rock (what the tests do); the others add small aiming error and random
+/// pauses. The same variant always errs the same way on the same rock, so
+/// sequences that share a start can be compared.
+Future<Outcome> playVariant(
+  LevelSpec spec,
+  List<SlingAim> aims,
+  int variant, {
+  required double yawError,
+  required double powerError,
+  double maxWait = 6,
+}) {
+  if (variant == 0) return playAims(spec, aims);
+  if (variant == 1) {
+    return playAims(spec, aims, waits: [for (final _ in aims) maxWait]);
+  }
+  final rng = math.Random(7919 * variant);
+  final tried = <SlingAim>[];
+  final waits = <double>[];
+  for (final aim in aims) {
+    tried.add(jitter(aim, rng, yaw: yawError, power: powerError));
+    waits.add(rng.nextDouble() * maxWait);
+  }
+  return playAims(spec, tried, waits: waits);
+}
+
+void main() => runSearch();
+
+/// Runs job [index] of the JSON list of settings in the file named by the
+/// JOBS environment variable (see job_0.dart and friends: several jobs in
+/// one "flutter test" run in parallel, each in its own process).
+void runJob(int index) {
+  final path = Platform.environment['JOBS'] ?? '';
+  final jobs = path.isEmpty
+      ? const <Object?>[]
+      : jsonDecode(File(path).readAsStringSync()) as List<Object?>;
+  if (index >= jobs.length) {
+    test('no job $index', () {});
+    return;
+  }
+  settings = {
+    for (final entry in (jobs[index]! as Map<String, Object?>).entries)
+      entry.key: '${entry.value}',
+  };
+  runSearch();
+}
+
+void runSearch() {
   final spec = findLevel(env('LEVEL'));
   final mode = env('MODE', 'careless');
   final out = env('OUT');
   final result = <String, Object?>{'level': spec.id, 'mode': mode};
 
+  final said = <String>[];
+  result['lines'] = said;
   void say(Object line) {
+    said.add('$line');
     // ignore: avoid_print
     print('[search] $line');
   }
@@ -278,21 +366,164 @@ void main() {
         }
         runner.dispose();
 
+      case 'scan':
+        final prefix = parseShots(env('SHOTS'));
+        final pitch = envDouble('PITCH', Tuning.defaultPitchDeg);
+        final before = await playAims(spec, prefix);
+        // Default grid: wide enough for everything still standing.
+        var yawLow = 90.0;
+        var yawHigh = -90.0;
+        var powerLow = 1.0;
+        var powerHigh = 0.0;
+        for (final p in before.state) {
+          for (final target in [p, vm.Vector3(p.x, 0.2, p.z)]) {
+            final aim = Sling.aimAt(target, pitchDeg: pitch);
+            final yaw = math.atan2(target.x, -target.z) * 180 / math.pi;
+            yawLow = math.min(yawLow, yaw);
+            yawHigh = math.max(yawHigh, yaw);
+            if (aim != null) {
+              powerLow = math.min(powerLow, aim.power);
+              powerHigh = math.max(powerHigh, aim.power);
+            } else {
+              powerHigh = 1.0;
+            }
+          }
+        }
+        final yaw0 = envDouble('YAW0', (yawLow - 1).floorToDouble());
+        final yaw1 = envDouble('YAW1', (yawHigh + 1).ceilToDouble());
+        final yawStep = envDouble('YAW_STEP', 0.5);
+        final p0 = envDouble(
+          'P0',
+          math.max(0.14, ((powerLow - 0.04) * 50).floor() / 50),
+        );
+        final p1 = envDouble(
+          'P1',
+          math.min(1.0, ((powerHigh + 0.06) * 50).ceil() / 50),
+        );
+        final pStep = envDouble('P_STEP', 0.02);
+        final shard = envInt('SHARD', 0);
+        final shards = envInt('SHARDS', 1);
+        final standingBefore = before.remaining;
+        final rows = <String>[];
+        final cells = <Map<String, Object?>>[];
+        final tally = <int, int>{};
+        var wins = 0;
+        var tried = 0;
+        final yawCount = ((yaw1 - yaw0) / yawStep).round() + 1;
+        final powerCount = ((p1 - p0) / pStep).round() + 1;
+        for (var j = powerCount - 1; j >= 0; j--) {
+          final power = p0 + j * pStep;
+          final row = StringBuffer('${power.toStringAsFixed(2)} ');
+          for (var i = 0; i < yawCount; i++) {
+            if (i % shards != shard) {
+              row.write(' ');
+              continue;
+            }
+            final aim = rounded(
+              SlingAim(
+                yawDeg: yaw0 + i * yawStep,
+                pitchDeg: pitch,
+                power: power,
+              ),
+            );
+            final outcome = await playAims(spec, [...prefix, aim]);
+            tried++;
+            final kills = standingBefore - outcome.remaining;
+            tally[kills] = (tally[kills] ?? 0) + 1;
+            if (outcome.won) wins++;
+            row.write(
+              outcome.won ? 'W' : (kills == 0 ? '.' : kills.toString()),
+            );
+            if (kills > 0) {
+              cells.add({
+                'aim': aimText(aim),
+                'kills': kills,
+                'won': outcome.won,
+              });
+            }
+          }
+          rows.add(row.toString());
+          say(row);
+        }
+        say(
+          'scan ${spec.id} pitch $pitch after ${prefix.length} rocks: yaw '
+          '$yaw0..$yaw1 step $yawStep, power $p0..$p1 step $pStep; $tried '
+          'tried, $wins clear the level; kills tally $tally',
+        );
+        result['pitch'] = pitch;
+        result['yaw'] = [yaw0, yaw1, yawStep];
+        result['power'] = [p0, p1, pStep];
+        result['tried'] = tried;
+        result['wins'] = wins;
+        result['tally'] = {
+          for (final k in tally.keys.toList()..sort()) '$k': tally[k],
+        };
+        result['rows'] = rows;
+        result['cells'] = cells;
+
+      case 'pick':
+        final source = jsonDecode(
+          File(env('IN')).readAsStringSync(),
+        ) as Map<String, Object?>;
+        final length = envInt('LENGTH', 0);
+        final limit = envInt('LIMIT', 40);
+        final shard = envInt('SHARD', 0);
+        final shards = envInt('SHARDS', 1);
+        final n = envInt('N', 12);
+        final yawError = envDouble('YAW_ERR', 0.25);
+        final powerError = envDouble('POWER_ERR', 0.004);
+        var candidates = [
+          for (final win in source['wins']! as List<Object?>)
+            if (length == 0 ||
+                (win! as Map<String, Object?>)['length'] == length)
+              (win! as Map<String, Object?>)['shots']! as String,
+        ];
+        if (candidates.length > limit) {
+          // Spread the picks over the list: neighbours are near-duplicates.
+          final stride = candidates.length / limit;
+          candidates = [
+            for (var i = 0; i < limit; i++) candidates[(i * stride).floor()],
+          ];
+        }
+        final ranking = <Map<String, Object?>>[];
+        for (var c = 0; c < candidates.length; c++) {
+          if (c % shards != shard) continue;
+          final aims = parseShots(candidates[c]);
+          var clears = 0;
+          for (var i = 0; i < n; i++) {
+            final outcome = await playVariant(
+              spec,
+              aims,
+              i,
+              yawError: yawError,
+              powerError: powerError,
+            );
+            if (outcome.won) clears++;
+          }
+          ranking.add({'shots': candidates[c], 'clears': clears, 'n': n});
+          say('$clears/$n  ${candidates[c]}');
+        }
+        ranking.sort(
+          (a, b) => (b['clears']! as int).compareTo(a['clears']! as int),
+        );
+        result['ranking'] = ranking;
+
       case 'robust':
         final aims = parseShots(env('SHOTS'));
         final n = envInt('N', 30);
         final extra = envInt('EXTRA', 0);
         final yawError = envDouble('YAW_ERR', 0.25);
         final powerError = envDouble('POWER_ERR', 0.004);
-        final rng = math.Random(envInt('SEED', 1));
         var clears = 0;
         final used = <int>[];
         for (var i = 0; i < n; i++) {
-          final tried = [
-            for (final aim in aims)
-              jitter(aim, rng, yaw: yawError, power: powerError),
-          ];
-          final outcome = await playAims(spec, tried);
+          final outcome = await playVariant(
+            spec,
+            aims,
+            i,
+            yawError: yawError,
+            powerError: powerError,
+          );
           if (outcome.won && outcome.shots.length <= aims.length + extra) {
             clears++;
           }
@@ -306,6 +537,93 @@ void main() {
           'robust: $clears/$n clear with error yaw $yawError deg, power '
           '$powerError',
         );
+
+      case 'next':
+        final prefix = parseShots(env('SHOTS'));
+        final n = envInt('N', 5);
+        final shard = envInt('SHARD', 0);
+        final shards = envInt('SHARDS', 1);
+        final yawError = envDouble('YAW_ERR', 0.25);
+        final powerError = envDouble('POWER_ERR', 0.004);
+        final pitches = env(
+          'PITCHES',
+          '20',
+        ).split(';').map(double.parse).toList();
+        final before = await playAims(spec, prefix);
+        final seen = <String>{};
+        final options = <SlingAim>[];
+        for (final target in before.state) {
+          for (final pitch in pitches) {
+            final aim = Sling.aimAt(target, pitchDeg: pitch);
+            if (aim == null || aim.yawDeg.abs() > Tuning.maxYawDeg) continue;
+            final r = rounded(aim);
+            if (seen.add(aimText(r))) options.add(r);
+          }
+        }
+        final ranking = <Map<String, Object?>>[];
+        for (var c = 0; c < options.length; c++) {
+          if (c % shards != shard) continue;
+          final left = <int>[];
+          for (var i = 0; i < n; i++) {
+            final outcome = await playVariant(
+              spec,
+              [...prefix, options[c]],
+              i,
+              yawError: yawError,
+              powerError: powerError,
+            );
+            left.add(outcome.remaining);
+          }
+          ranking.add({
+            'shots': [...prefix, options[c]].map(aimText).join(';'),
+            'left': left,
+            'worst': left.reduce(math.max),
+            'total': left.reduce((a, b) => a + b),
+          });
+        }
+        ranking.sort((a, b) {
+          final worst = (a['worst']! as int).compareTo(b['worst']! as int);
+          if (worst != 0) return worst;
+          return (a['total']! as int).compareTo(b['total']! as int);
+        });
+        for (final entry in ranking.take(5)) {
+          say('${entry['left']}  ${entry['shots']}');
+        }
+        result['ranking'] = ranking;
+
+      case 'methodical':
+        final cap = envInt('CAP', 20);
+        final pause = envDouble('WAIT', 0);
+        final runner = await LevelRunner.load(withShots(spec, cap));
+        final aims = <SlingAim>[];
+        final kills = <int>[];
+        while (runner.sim.phase == SimPhase.ready) {
+          if (pause > 0) await runner.advance(pause);
+          final target = runner.sim.villagers
+              .firstWhere((v) => v.isStanding)
+              .position;
+          final aim = rounded(
+            aimFor(target, Tuning.defaultPitchDeg) ??
+                SlingAim(
+                  yawDeg: math.atan2(target.x, -target.z) * 180 / math.pi,
+                  pitchDeg: 40,
+                  power: 1,
+                ),
+          );
+          final shot = await runner.fireAim(aim);
+          say(shot);
+          aims.add(aim);
+          kills.add(shot.knockouts.length);
+        }
+        result['won'] = runner.sim.phase == SimPhase.won;
+        result['shots'] = aims.map(aimText).join(';');
+        result['length'] = aims.length;
+        result['kills'] = kills;
+        say(
+          'methodical ${spec.id}: ${runner.sim.phase.name} in ${aims.length} '
+          'rocks, kills $kills: ${aims.map(aimText).join(';')}',
+        );
+        runner.dispose();
 
       case 'careless':
         final n = envInt('N', 40);
@@ -420,7 +738,12 @@ void main() {
         var frontier = <Outcome>[start];
         final wins = <Outcome>[];
         final depthBest = <String>[];
-        for (var depth = 1; depth <= maxDepth && wins.isEmpty; depth++) {
+        final minDepth = envInt('MIN_DEPTH', 0);
+        for (
+          var depth = 1;
+          depth <= maxDepth && (wins.isEmpty || depth <= minDepth);
+          depth++
+        ) {
           final next = <Outcome>[];
           for (final node in frontier) {
             var options = candidates(node.state);
