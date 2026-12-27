@@ -257,6 +257,10 @@ class GameSim {
   double _phaseTime = 0;
   double _checkTimer = 0;
   double _quietTime = 0;
+  double _threatQuietTime = 0;
+
+  /// Where the standing villagers are (x, z pairs), for [_threatMoving].
+  final List<double> _standingXz = [];
   bool _armed = false;
   int _shotsUsed = 0;
   int _score = 0;
@@ -665,6 +669,11 @@ class GameSim {
       } else {
         _quietTime += Tuning.settleCheckInterval;
       }
+      if (_threatMoving()) {
+        _threatQuietTime = 0;
+      } else {
+        _threatQuietTime += Tuning.settleCheckInterval;
+      }
     }
 
     switch (_phase) {
@@ -676,11 +685,29 @@ class GameSim {
         }
       case SimPhase.settling:
         final idle = _pendingKo == 0 && _pendingFuses == 0;
-        final quiet =
-            _phaseTime >= Tuning.settleMinTime &&
-            _spentRocks.isEmpty &&
-            _quietTime >= Tuning.settleQuietTime;
-        if (idle && (quiet || _phaseTime >= Tuning.settleMaxTime)) {
+        final settled =
+            _phaseTime >= Tuning.settleMinTime && _spentRocks.isEmpty;
+        final quiet = settled && _quietTime >= Tuning.settleQuietTime;
+        final safe = _threatQuietTime >= Tuning.settleQuietTime;
+        final bool done;
+        if (_shotsUsed < _spec!.maxShots) {
+          // More rocks to come: this only decides when the slingshot is
+          // handed back, so it does not wait for debris that is nowhere
+          // near a villager.
+          done =
+              quiet ||
+              (settled && safe) ||
+              _phaseTime >= Tuning.settleReloadMaxTime;
+        } else {
+          // The last rock: ending the wait with a villager standing is the
+          // loss, so everything has to come to rest, and the cap does not
+          // cut in while something could still reach a villager.
+          done =
+              quiet ||
+              (_phaseTime >= Tuning.settleMaxTime && safe) ||
+              _phaseTime >= Tuning.settleLastMaxTime;
+        }
+        if (idle && done) {
           _finishShot();
         }
       case SimPhase.idle:
@@ -698,6 +725,9 @@ class GameSim {
     _phase = phase;
     _phaseTime = 0;
     _quietTime = 0;
+    // What is near the villagers is watched right through a shot, from the
+    // flight into the settle.
+    if (phase != SimPhase.settling) _threatQuietTime = 0;
     _checkTimer = 0;
     if (phase == SimPhase.flying) {
       _setFaces(VillagerFace.scared);
@@ -901,6 +931,72 @@ class GameSim {
     }
     return moving;
   }
+
+  /// True while something that could still knock a villager out is on the
+  /// move: a standing villager itself, or an awake block or rock within
+  /// reach of one. Reach is level with the ground and grows with speed, so
+  /// debris rolling toward a villager counts before it arrives and debris
+  /// under a tower counts however low it is.
+  bool _threatMoving() {
+    const linear2 = Tuning.restLinearSpeed * Tuning.restLinearSpeed;
+    const angular2 = Tuning.restAngularSpeed * Tuning.restAngularSpeed;
+    if (_standing == 0) return false;
+    _standingXz.clear();
+    for (var i = 0; i < _villagers.length; i++) {
+      final villager = _villagers[i];
+      if (!villager.isStanding) continue;
+      final body = villager.body;
+      if (!body.isSleeping &&
+          (body.linearVelocity.length2 > linear2 ||
+              body.angularVelocity.length2 > angular2)) {
+        return true;
+      }
+      final at = villager.position;
+      _standingXz
+        ..add(at.x)
+        ..add(at.z);
+    }
+    for (var i = 0; i < _blocks.length; i++) {
+      final block = _blocks[i];
+      if (!block.alive) continue;
+      final body = block.body;
+      if (body.isSleeping) continue;
+      final speed2 = body.linearVelocity.length2;
+      if (speed2 > linear2 || body.angularVelocity.length2 > angular2) {
+        if (_inReachOfVillager(block.position, speed2)) return true;
+      }
+    }
+    final rock = _rock;
+    if (rock != null && rock.flying) {
+      if (_inReachOfVillager(rock.position, rock.body.linearVelocity.length2)) {
+        return true;
+      }
+    }
+    for (var i = 0; i < _spentRocks.length; i++) {
+      final spent = _spentRocks[i];
+      final speed2 = spent.body.linearVelocity.length2;
+      if (speed2 > linear2 && _inReachOfVillager(spent.position, speed2)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool _inReachOfVillager(vm.Vector3 from, double speed2) {
+    final reach =
+        Tuning.threatReach + math.sqrt(speed2) * Tuning.threatLookahead;
+    final reach2 = reach * reach;
+    for (var i = 0; i < _standingXz.length; i += 2) {
+      final dx = _standingXz[i] - from.x;
+      final dz = _standingXz[i + 1] - from.z;
+      if (dx * dx + dz * dz <= reach2) return true;
+    }
+    return false;
+  }
+
+  /// Whether something that could still knock a villager out is on the
+  /// move right now (see the settle rules in [fixedStep]).
+  bool get threatMoving => _threatMoving();
 
   void _removeBlock(SimBlock block) {
     block.alive = false;

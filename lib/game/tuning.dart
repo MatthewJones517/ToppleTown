@@ -184,7 +184,7 @@ abstract final class Tuning {
 
   /// A spent rock lingers this long, then goes as soon as it is nearly
   /// still (it never vanishes mid-bounce), or after [rockLingerMax] more.
-  static const double rockLinger = 0.9;
+  static const double rockLinger = 0.5;
   static const double rockLingerMax = 2.5;
 
   /// Once the rock has been in contact for [rockBrakeDelay] it is braked,
@@ -205,6 +205,20 @@ abstract final class Tuning {
   static const double settleMinTime = 0.6;
   static const double settleMaxTime = 7.0;
   static const double settleCheckInterval = 0.1;
+
+  /// With rocks left, the slingshot is handed back as soon as nothing
+  /// within reach of a standing villager is moving, or after this long
+  /// whatever is going on. Reach is [threatReach] along the ground (half
+  /// the longest block, half a villager and a margin) plus what the mover
+  /// covers in [threatLookahead] seconds.
+  static const double settleReloadMaxTime = 5.0;
+  static const double threatReach = 1.8;
+  static const double threatLookahead = 0.75;
+
+  /// After the last rock the level is not called lost at [settleMaxTime]
+  /// while something within reach of a villager is still moving; this is
+  /// the point where it is called anyway.
+  static const double settleLastMaxTime = 12.0;
 
   /// Anything outside this box is out of play: villagers are knocked out,
   /// blocks and rocks are removed so they cannot stall the settle.
