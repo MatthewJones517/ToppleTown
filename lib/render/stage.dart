@@ -49,13 +49,27 @@ class Stage {
 
   static const int _seed = 20260417;
 
+  bool _built = false;
+
+  /// Puts the look on [scene] and the scenery in it. The scenery is made on
+  /// the first call; after [detach] the same stage can go into another
+  /// scene, which is how it is warmed up before the game's scene exists.
   void build(Scene scene) {
     _scene = scene;
     applyLook(scene, settings);
     _buildSky(scene);
-    _buildLand();
-    _buildScenery();
+    if (!_built) {
+      _built = true;
+      _buildLand();
+      _buildScenery();
+    }
     scene.add(root);
+  }
+
+  /// Takes the scenery out of the scene it is in.
+  void detach() {
+    _scene?.remove(root);
+    _scene = null;
   }
 
   void _buildSky(Scene scene) {
@@ -453,13 +467,7 @@ class Stage {
     }
   }
 
-  void dispose() {
-    final scene = _scene;
-    if (scene != null) {
-      scene.remove(root);
-      _scene = null;
-    }
-  }
+  void dispose() => detach();
 }
 
 class _Cloud {

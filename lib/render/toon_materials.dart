@@ -171,8 +171,9 @@ const Map<String, ToonRecipe> _recipes = {
   ),
   'mat_gem_red': ToonRecipe(spec: 3.0, specSize: 0.94, glow: 0.35, rim: 0.6),
   'mat_gem_blue': ToonRecipe(spec: 3.0, specSize: 0.94, glow: 0.35, rim: 0.6),
-  // Lettering lies on the crate's faces.
-  'mat_tnt_text': ToonRecipe(glow: 0.25, rim: 0.0, depthLayer: 1),
+  // Lettering lies on the crate's faces: a layer of its own, and no outline
+  // hull, which would sit between the letters and the face and fight it.
+  'mat_tnt_text': ToonRecipe(glow: 0.25, rim: 0.0, depthLayer: 1, outlined: false),
   'mat_window': ToonRecipe(glow: 1.2, rim: 0.0, band2: 0.0),
   'mat_cloud': ToonRecipe(
     terminator: -0.35,

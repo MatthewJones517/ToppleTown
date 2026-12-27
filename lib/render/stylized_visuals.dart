@@ -15,21 +15,31 @@ import 'villager_visual.dart';
 
 /// The game's look: a sunny storybook toy world, toon shaded.
 ///
-/// Use, in this order:
+/// Use, in this order (exactly the [GameVisuals] contract):
 ///
 ///   final visuals = StylizedVisuals();
 ///   await Scene.initializeStaticResources();
-///   await visuals.load(onProgress: ...);       // models, materials
+///   await visuals.load(onProgress: ...);       // models, materials, shaders
 ///   visuals.buildStage(scene);                 // sky, light, land, scenery
-///   await visuals.warmUp(scene, camera, onProgress: ...);  // compile shaders
 ///   ... create blocks, villagers, the slingshot ...
 ///   visuals.update(dt, eye: ..., target: ...);  // once per frame
 ///   visuals.dispose();
+///
+/// [load] is the slow step, a few seconds, nearly all of it compiling
+/// shaders: it draws one of everything the game can show into a scene nobody
+/// sees, so that neither the first frame nor the first shot, shatter or
+/// explosion stalls. Its progress callback covers that work too.
 class StylizedVisuals implements GameVisuals {
-  StylizedVisuals({LookSettings? settings}) : settings = settings ?? LookSettings();
+  StylizedVisuals({LookSettings? settings, this.warmUpInLoad = true})
+    : settings = settings ?? LookSettings();
 
   /// The switches of the look. Change them before [load].
   final LookSettings settings;
+
+  /// Whether [load] also compiles the shaders. Without it loading takes a
+  /// fraction of a second, and the first frame and each first-time effect
+  /// freeze instead, unless the caller awaits [warmUp] itself.
+  final bool warmUpInLoad;
 
   final ToonMaterials _materials = ToonMaterials();
   late final KitLibrary kit = KitLibrary(_materials)..outlines = settings.outlines;
@@ -55,11 +65,14 @@ class StylizedVisuals implements GameVisuals {
       onProgress?.call(1);
       return;
     }
-    await kit.load(onProgress: (p) => onProgress?.call(p * 0.8));
+    // Reading files is quick; most of the bar is left for the shaders.
+    final filesShare = warmUpInLoad ? 0.25 : 1.0;
+    void report(double p) => onProgress?.call(p * filesShare);
+    await kit.load(onProgress: (p) => report(p * 0.8));
     await _stageMaterials.load();
-    onProgress?.call(0.86);
+    report(0.86);
     await _effectMaterials.load();
-    onProgress?.call(0.92);
+    report(0.92);
 
     _bandMaterial = await _materials.createToon(
       const ToonRecipe(spec: 0.8, specSize: 0.9, rim: 0.35, band2: 0.25),
@@ -88,7 +101,47 @@ class StylizedVisuals implements GameVisuals {
 
     _checkKitAgainstCatalog();
     _loaded = true;
+    if (warmUpInLoad) {
+      report(1);
+      await _warmUpOffstage(
+        (p) => onProgress?.call(filesShare + (1 - filesShare) * p),
+      );
+    }
     onProgress?.call(1);
+  }
+
+  // Builds the stage in a scene of its own, lit and post-processed exactly
+  // as the game's will be, and draws it there once with one of everything
+  // else. Compiled shaders are shared by all scenes, so the game's scene
+  // finds them ready. The stage and the effects then wait for [buildStage].
+  Future<void> _warmUpOffstage(void Function(double progress) onProgress) async {
+    final watch = Stopwatch()..start();
+    final offstage = Scene();
+    final stage = _stage = Stage(kit, _stageMaterials, settings)..build(offstage);
+    final effects = _effects = Effects(_effectMaterials);
+    offstage.add(effects.root);
+    try {
+      await warmUp(
+        offstage,
+        // About where the game's camera sits; what it sees does not matter.
+        PerspectiveCamera(
+          position: vm.Vector3(0, 5.2, 10.5),
+          target: vm.Vector3(0, 2.6, -20),
+        ),
+        onProgress: onProgress,
+      );
+    } catch (error) {
+      // The game still runs without it, with a stall at each first use.
+      debugPrint('[render] WARNING: shader warm-up failed: $error');
+    } finally {
+      stage.detach();
+      offstage.remove(effects.root);
+      offstage.dispose();
+      // Villagers made for the warm-up must not shift the idle phases of
+      // the real ones.
+      _villagersMade = 0;
+    }
+    debugPrint('[render] shaders ready in ${watch.elapsedMilliseconds} ms');
   }
 
   // The catalog's sizes are the physics shapes; say so when a model does
@@ -115,14 +168,16 @@ class StylizedVisuals implements GameVisuals {
   void buildStage(Scene scene) {
     assert(_loaded, 'load() must finish before buildStage()');
     _scene = scene;
-    _stage = Stage(kit, _stageMaterials, settings)..build(scene);
-    _effects = Effects(_effectMaterials);
-    scene.add(_effects!.root);
+    // Both already exist when load() warmed them up.
+    (_stage ??= Stage(kit, _stageMaterials, settings)).build(scene);
+    scene.add((_effects ??= Effects(_effectMaterials)).root);
   }
 
   /// Compiles the shaders and pipelines of everything this class can put on
-  /// screen, so the first shot, shatter or explosion does not stall a frame.
-  /// Await it behind the loading screen, after [buildStage].
+  /// screen in [scene], so the first shot, shatter or explosion does not
+  /// stall a frame. [load] already does this unless [warmUpInLoad] is off;
+  /// call it yourself, behind the loading screen and after [buildStage],
+  /// only in that case or after changing the scene's lights or post effects.
   ///
   /// [camera] is any camera looking at the scene; nothing is shown.
   Future<void> warmUp(

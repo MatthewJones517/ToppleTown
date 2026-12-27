@@ -33,7 +33,8 @@ import 'dev_args.dart';
 ///                      the GPU until it, not the display, sets the rate)
 ///   --fx / --no-fx     force the effect loop on or off
 ///   --no-warmup        skip shader warm-up (to see the hitch it prevents)
-///   --warm-slice=MS    warm-up work per slice; 0 compiles in one go
+///   --warm-check       warm up again in the shown scene and log what
+///                      load() had left uncompiled (should be nothing)
 ///   --stats            log draw counts and per-pass CPU time every 2 s
 ///   --probe            log depth conflicts, overlaps and inverted meshes
 ///   --eye=x:y:z --target=x:y:z --fov=DEGREES   look from somewhere else
@@ -101,9 +102,13 @@ class LookScene {
   Future<void> load({void Function(double progress)? onProgress}) async {
     final watch = Stopwatch()..start();
     await Scene.initializeStaticResources();
-    visuals = StylizedVisuals(settings: _settings());
-    await visuals.load(onProgress: (p) => onProgress?.call(p * 0.6));
-    debugPrint('[look] models and materials loaded in ${watch.elapsedMilliseconds} ms');
+    // As the game does it: load() reads the kit and compiles the shaders.
+    visuals = StylizedVisuals(
+      settings: _settings(),
+      warmUpInLoad: scenario != 'kit' && !_flag('no-warmup'),
+    );
+    await visuals.load(onProgress: onProgress);
+    debugPrint('[look] visuals loaded in ${watch.elapsedMilliseconds} ms');
 
     if (scenario == 'kit') {
       _buildKitGrid();
@@ -127,19 +132,11 @@ class LookScene {
     );
     debugPrint('[look] scene built at ${watch.elapsedMilliseconds} ms');
 
-    if (scenario != 'kit' && !_flag('no-warmup')) {
+    if (_flag('warm-check')) {
+      // What load() left uncompiled for this scene: ideally nothing.
       final warm = Stopwatch()..start();
-      await visuals.warmUp(
-        scene,
-        camera,
-        onProgress: (p) => onProgress?.call(0.6 + p * 0.4),
-        sliceBudget: switch (int.tryParse(_value('warm-slice') ?? '')) {
-          null => const Duration(milliseconds: 8),
-          0 => null,
-          final ms => Duration(milliseconds: ms),
-        },
-      );
-      debugPrint('[look] warm-up took ${warm.elapsedMilliseconds} ms');
+      await visuals.warmUp(scene, camera);
+      debugPrint('[look] second warm-up took ${warm.elapsedMilliseconds} ms');
     }
     onProgress?.call(1);
     debugPrint('[look] ready after ${watch.elapsedMilliseconds} ms, scenario "$scenario"');

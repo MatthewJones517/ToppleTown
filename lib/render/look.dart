@@ -49,9 +49,23 @@ class LookSettings {
 /// to its right where the player can see it.
 final vm.Vector3 kSunTravel = vm.Vector3(0.8, -1.0, -0.25).normalized();
 
+/// The lighting the world draws with, declared so release and profile builds
+/// compile lit shaders with exactly this and nothing else: one shadowed
+/// sun, screen-space ambient occlusion, and the point light an explosion
+/// flashes. Left to itself the build assumes every kind of shadow filter and
+/// global illumination could be in use, and those shaders take several times
+/// as long to compile at start-up.
+final SceneFeatures kWorldFeatures = SceneFeatures.define(const {
+  SceneFeature.shadows,
+  SceneFeature.ambientOcclusion,
+  SceneFeature.punctualLights,
+});
+
 /// Applies lights, tone mapping, color grading and the post stack to
 /// [scene] for [settings].
 void applyLook(Scene scene, LookSettings settings) {
+  scene.features = kWorldFeatures;
+
   scene.directionalLight = DirectionalLight(
     direction: kSunTravel,
     // Warm key.
