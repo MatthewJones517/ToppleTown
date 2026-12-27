@@ -831,9 +831,21 @@ class _IntroCardState extends State<_IntroCard> with TickerProviderStateMixin {
     vsync: this,
     duration: const Duration(milliseconds: 520),
   );
+  /// How long the card stays up before it leaves on its own, so the end of
+  /// the fly-over (the pull back to the slingshot) is not hidden behind it.
+  late final AnimationController _hold = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 2000),
+  )..addStatusListener(_holdStatus);
   bool _intro = false;
   int _levelIndex = 0;
   String _name = '';
+
+  /// The level the card was last shown for. A retry of that level starts
+  /// another (short) intro, and the card does not come back for it; going
+  /// through the menu clears this.
+  int? _shownIndex;
+  String? _shownName;
 
   @override
   void initState() {
@@ -847,20 +859,41 @@ class _IntroCardState extends State<_IntroCard> with TickerProviderStateMixin {
     widget.hud.removeListener(_changed);
     _enter.dispose();
     _leave.dispose();
+    _hold.dispose();
     super.dispose();
+  }
+
+  void _holdStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed) _startLeaving();
+  }
+
+  void _startLeaving() {
+    if (_enter.value == 0 || _leave.value > 0 || _leave.isAnimating) return;
+    _leave.forward(from: 0);
   }
 
   void _changed() {
     final s = widget.hud.value;
+    if (s.phase == GamePhase.menu || s.phase == GamePhase.loading) {
+      _shownIndex = null;
+      _shownName = null;
+    }
     final intro = s.phase == GamePhase.intro;
     if (intro &&
         (!_intro || s.levelIndex != _levelIndex || s.levelName != _name)) {
+      final retry = s.levelIndex == _shownIndex && s.levelName == _shownName;
       _levelIndex = s.levelIndex;
       _name = s.levelName;
-      _leave.value = 0;
-      _enter.forward(from: 0);
+      if (!retry) {
+        _shownIndex = s.levelIndex;
+        _shownName = s.levelName;
+        _leave.value = 0;
+        _enter.forward(from: 0);
+        _hold.forward(from: 0);
+      }
     } else if (!intro && _intro) {
-      _leave.forward(from: 0);
+      _hold.stop();
+      _startLeaving();
     }
     _intro = intro;
   }
