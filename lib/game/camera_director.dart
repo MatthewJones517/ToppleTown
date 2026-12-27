@@ -1,6 +1,10 @@
-/// Decides where the camera is and what it looks at, for every phase of
-/// the game. Pure math over vectors; the game applies the result to the
-/// camera node.
+/// Decides where the camera is, what it looks at and how wide its lens is,
+/// for every phase of the game. Pure math over vectors and level data; the
+/// game applies the result to the camera node.
+///
+/// Everything is worked out from the level: [LevelSpec.focus] and
+/// [LevelSpec.focusRadius], where its blocks and villagers stand, and where
+/// its cliffs are. Nothing here knows a particular level.
 library;
 
 import 'dart:math' as math;
@@ -8,73 +12,151 @@ import 'dart:math' as math;
 import 'package:flutter_scene/kit.dart' show CameraShake;
 import 'package:vector_math/vector_math.dart' as vm;
 
+import 'contract/catalog.dart';
+import 'contract/level_spec.dart';
 import 'tuning.dart';
 
 enum CameraMode {
-  /// Slow drift around the whole scene, behind the menus.
+  /// Slow drift behind the slingshot, composed around the menu.
   menu,
 
-  /// Fly over the structure and land behind the slingshot.
+  /// Show the structure off, then pull back to the slingshot.
   intro,
 
-  /// Behind and a little above the slingshot.
+  /// Over the slingshot's shoulder, the structure in the upper half.
   aim,
 
-  /// Trail the rock toward the structure.
+  /// Rush forward with the rock toward the stand-off spot.
   follow,
 
-  /// Stand off and watch the structure.
+  /// Stand off and watch what the rock did.
   hold,
 
-  /// Slow orbit around the structure after a win.
+  /// Slow sweep in front of the structure after a win.
   celebrate,
 }
 
 class CameraDirector {
+  CameraDirector() {
+    _resetLevel();
+  }
+
   /// Where the camera is this frame, before shake.
-  final vm.Vector3 eye = vm.Vector3(9, 6, 14);
+  final vm.Vector3 eye = vm.Vector3(-4.6, 3.3, 10);
 
   /// What it looks at this frame.
-  final vm.Vector3 target = vm.Vector3(0, 2, -20);
+  final vm.Vector3 target = vm.Vector3(0, 2, -24);
 
-  // Inputs, set by the game.
+  /// Vertical field of view this frame, in degrees.
+  double fovDeg = Tuning.cameraFovDeg;
+
+  // ------------------------------------------------------------- inputs
+
+  /// Where the pouch rests. Set before [setLevel].
   final vm.Vector3 slingRest = vm.Vector3(
     Tuning.slingRestX,
     Tuning.slingRestY,
     Tuning.slingRestZ,
   );
-  final vm.Vector3 focus = vm.Vector3(0, 2, -24);
-  double focusRadius = 8;
 
-  /// Current aim, so the camera leans with the sling and eases back as the
+  /// Width over height of the view.
+  double get aspect => _aspect;
+  set aspect(double value) {
+    if (value <= 0 || (value - _aspect).abs() < 1e-3) return;
+    _aspect = value;
+    _solved = false;
+  }
+
+  /// Current aim, so the view turns with the sling and eases back as the
   /// pull grows.
   double aimYawDeg = 0;
   double pull = 0;
 
+  /// Where the pouch is while the player is pulling, or null. The aiming
+  /// view tilts down as far as it takes to keep it in the frame.
+  vm.Vector3? pouch;
+
   /// Position of the rock in flight, or null.
   vm.Vector3? rock;
 
+  /// Something the stand-off view should close in on (the last villager
+  /// going down in slow motion), or null.
+  vm.Vector3? spotlight;
+
   double introSeconds = Tuning.introSeconds;
+
+  /// False for a retry: the player has seen the level, so the camera only
+  /// settles in behind the slingshot.
+  bool introShowcase = true;
+
+  // -------------------------------------------------------------- level
+
+  final vm.Vector3 focus = vm.Vector3(0, 2, -24);
+  double focusRadius = 8;
+
+  /// Box around every block and villager of the level as it was built.
+  final vm.Vector3 contentMin = vm.Vector3.zero();
+  final vm.Vector3 contentMax = vm.Vector3.zero();
+
+  /// The same, with the cliffs they stand on.
+  final vm.Vector3 _stageMin = vm.Vector3.zero();
+  final vm.Vector3 _stageMax = vm.Vector3.zero();
+
+  /// x, z, bottom and top of every block and villager.
+  final List<double> _spots = [];
+
+  /// x, z, radius and top of every cliff.
+  final List<double> _pillars = [];
+
+  // The aiming rig, solved once per level (see [_solve]).
+  bool _solved = false;
+  double _aspect = 16 / 9;
+  double _aimBearing = 0;
+  double _aimHeight = 5;
+  double _aimPitch = 0;
+  double _aimTan = 0.25;
+  double _aimToeIn = 0;
+
+  // What the stand-off view frames: a box, eased toward what the game
+  // reports.
+  final vm.Vector3 _subject = vm.Vector3.zero();
+  final vm.Vector3 _subjectHalf = vm.Vector3.zero();
+  final vm.Vector3 _wantSubject = vm.Vector3.zero();
+  final vm.Vector3 _wantSubjectHalf = vm.Vector3.zero();
+  bool _hasAction = false;
+  double _holdSide = -1;
 
   final CameraShake _shake = CameraShake(
     decayRate: 1.8,
     frequency: 26,
-    maxTranslation: vm.Vector3(0.28, 0.28, 0.1),
-    maxRotation: vm.Vector3(0.022, 0.022, 0.016),
+    maxTranslation: vm.Vector3(0.24, 0.24, 0.1),
   );
 
   CameraMode _mode = CameraMode.menu;
   double _modeTime = 0;
   double _clock = 0;
   bool _snap = true;
-  double _holdSide = 1;
-  double _celebrateAngle = 0;
+  double _releaseYawDeg = 0;
+  double _flight = 0;
+
+  // The pose a mode change started from, and how far the blend to the new
+  // mode has got.
+  final vm.Vector3 _fromEye = vm.Vector3.zero();
+  final vm.Vector3 _fromTarget = vm.Vector3.zero();
+  double _fromFov = Tuning.cameraFovDeg;
+  double _blend = 0;
+  double _blendSeconds = 0;
 
   final vm.Vector3 _wantEye = vm.Vector3.zero();
   final vm.Vector3 _wantTarget = vm.Vector3.zero();
+  double _wantFov = Tuning.cameraFovDeg;
   final vm.Vector3 _a = vm.Vector3.zero();
   final vm.Vector3 _b = vm.Vector3.zero();
   final vm.Vector3 _c = vm.Vector3.zero();
+  final vm.Vector3 _d = vm.Vector3.zero();
+  final vm.Vector3 _dir = vm.Vector3.zero();
+
+  static const double _d2r = math.pi / 180;
 
   CameraMode get mode => _mode;
 
@@ -83,75 +165,376 @@ class CameraDirector {
 
   bool get introDone => _mode != CameraMode.intro || _modeTime >= introSeconds;
 
-  static double get _halfFovTan =>
-      math.tan(Tuning.cameraFovDeg * math.pi / 360);
-
-  void setLevel(vm.Vector3 levelFocus, double radius) {
-    focus.setFrom(levelFocus);
-    focusRadius = radius;
-    // Watch from the side the structure leans away from, for variety.
-    _holdSide = levelFocus.x > 0.5 ? -1 : 1;
+  /// The lens of the aiming view for this level, in degrees.
+  double get aimFovDeg {
+    if (!_solved) _solve();
+    return 2 * math.atan(_aimTan) / _d2r;
   }
+
+  // ---------------------------------------------------------- level data
+
+  /// Takes everything the cameras need from [spec].
+  void setLevel(LevelSpec spec) {
+    focus.setFrom(spec.focus);
+    focusRadius = spec.focusRadius;
+    _spots.clear();
+    _pillars.clear();
+    for (final block in spec.blocks) {
+      final m = block.rotation.asRotationMatrix();
+      final h = block.kind.halfExtents;
+      // Half extents of the turned box along the world axes.
+      final hx =
+          m.entry(0, 0).abs() * h.x +
+          m.entry(0, 1).abs() * h.y +
+          m.entry(0, 2).abs() * h.z;
+      final hy =
+          m.entry(1, 0).abs() * h.x +
+          m.entry(1, 1).abs() * h.y +
+          m.entry(1, 2).abs() * h.z;
+      final hz =
+          m.entry(2, 0).abs() * h.x +
+          m.entry(2, 1).abs() * h.y +
+          m.entry(2, 2).abs() * h.z;
+      _addSpot(block.position, hx, hy, hz);
+    }
+    for (final villager in spec.villagers) {
+      _addSpot(
+        villager.position,
+        villagerRadius,
+        villagerHeight / 2,
+        villagerRadius,
+      );
+    }
+    if (_spots.isEmpty) {
+      final r = focusRadius * 0.5;
+      _addSpot(focus, r, math.min(r, focus.y), r);
+    }
+    _stageMin.setFrom(contentMin);
+    _stageMax.setFrom(contentMax);
+    for (final static in spec.statics) {
+      switch (static.kind) {
+        case StaticKind.platformCliff:
+          final p = static.position;
+          const r = platformCliffRadius;
+          _pillars
+            ..add(p.x)
+            ..add(p.z)
+            ..add(r)
+            ..add(p.y);
+          _grow(
+            _stageMin,
+            _stageMax,
+            p.x - r,
+            p.y - platformCliffDepth,
+            p.z - r,
+          );
+          _grow(_stageMin, _stageMax, p.x + r, p.y, p.z + r);
+      }
+    }
+    if (_stageMin.y < 0) _stageMin.y = 0;
+    _hasAction = false;
+    spotlight = null;
+    _holdSide = -1;
+    _contentSubject(_subject, _subjectHalf);
+    _solved = false;
+  }
+
+  void _resetLevel() {
+    _spots.clear();
+    _pillars.clear();
+    final r = focusRadius * 0.5;
+    _addSpot(focus, r, math.min(r, focus.y), r);
+    _stageMin.setFrom(contentMin);
+    _stageMax.setFrom(contentMax);
+    _contentSubject(_subject, _subjectHalf);
+  }
+
+  void _addSpot(vm.Vector3 p, double hx, double hy, double hz) {
+    if (_spots.isEmpty) {
+      contentMin.setValues(p.x - hx, p.y - hy, p.z - hz);
+      contentMax.setValues(p.x + hx, p.y + hy, p.z + hz);
+    } else {
+      _grow(contentMin, contentMax, p.x - hx, p.y - hy, p.z - hz);
+      _grow(contentMin, contentMax, p.x + hx, p.y + hy, p.z + hz);
+    }
+    _spots
+      ..add(p.x)
+      ..add(p.z)
+      ..add(p.y - hy)
+      ..add(p.y + hy);
+  }
+
+  static void _grow(
+    vm.Vector3 min,
+    vm.Vector3 max,
+    double x,
+    double y,
+    double z,
+  ) {
+    if (x < min.x) min.x = x;
+    if (y < min.y) min.y = y;
+    if (z < min.z) min.z = z;
+    if (x > max.x) max.x = x;
+    if (y > max.y) max.y = y;
+    if (z > max.z) max.z = z;
+  }
+
+  /// True when a point is close enough to the level to be worth framing.
+  /// Debris that flies farther is left to leave the picture.
+  bool inArena(double x, double y, double z) {
+    final grow = focusRadius * Tuning.holdArenaGrow;
+    return x > contentMin.x - grow &&
+        x < contentMax.x + grow &&
+        z > contentMin.z - grow &&
+        z < contentMax.z + grow &&
+        y < contentMax.y + grow;
+  }
+
+  // ------------------------------------------------------------- subject
+
+  void _contentSubject(vm.Vector3 center, vm.Vector3 half) {
+    center
+      ..setFrom(contentMin)
+      ..add(contentMax)
+      ..scale(0.5);
+    half
+      ..setFrom(contentMax)
+      ..sub(contentMin)
+      ..scale(0.5);
+  }
+
+  /// The rock is about to leave toward [around]: the stand-off view gets
+  /// ready to frame that spot, from the side it is on.
+  void expectAction(vm.Vector3 around) {
+    _hasAction = true;
+    final grow = focusRadius * Tuning.holdArenaGrow;
+    _wantSubject.setValues(
+      around.x.clamp(contentMin.x - grow, contentMax.x + grow),
+      around.y.clamp(
+        contentMin.y + 1,
+        math.max(contentMin.y + 1, contentMax.y),
+      ),
+      around.z.clamp(contentMin.z - grow, contentMax.z + grow),
+    );
+    _wantSubjectHalf.setZero();
+    _floorSubject(_wantSubjectHalf);
+    _subject.setFrom(_wantSubject);
+    _subjectHalf.setFrom(_wantSubjectHalf);
+    // Watch from the side of the level the shot goes to, so the rest of
+    // the structure is behind the action instead of in front of it. A shot
+    // down the middle is watched from the sunlit left.
+    final ax = focus.x - slingRest.x;
+    final az = focus.z - slingRest.z;
+    final length = math.max(1e-3, math.sqrt(ax * ax + az * az));
+    // Sideways distance of the spot from the line sling to focus, positive
+    // to the right of it.
+    final side =
+        ((around.x - slingRest.x) * -az + (around.z - slingRest.z) * ax) /
+        length;
+    _holdSide = side > Tuning.holdSideDeadband ? 1 : -1;
+  }
+
+  /// What the shot has set in motion, as a box. The stand-off view eases
+  /// toward framing it.
+  void setAction(vm.Vector3 min, vm.Vector3 max) {
+    _hasAction = true;
+    _wantSubject
+      ..setFrom(min)
+      ..add(max)
+      ..scale(0.5);
+    _wantSubjectHalf
+      ..setFrom(max)
+      ..sub(min)
+      ..scale(0.5);
+  }
+
+  /// Back to framing the whole level.
+  void clearAction() => _hasAction = false;
+
+  void _floorSubject(vm.Vector3 half) {
+    final wide = math.max(
+      Tuning.holdMinHalfWidth,
+      focusRadius * Tuning.holdMinRadiusShare,
+    );
+    if (half.x < wide) half.x = wide;
+    if (half.z < wide) half.z = wide;
+    if (half.y < Tuning.holdMinHalfHeight) half.y = Tuning.holdMinHalfHeight;
+  }
+
+  void _updateSubject(double dt) {
+    final spot = spotlight;
+    var centerRate = 3.5;
+    var shrinkRate = 0.8;
+    if (spot != null) {
+      _a.setFrom(spot);
+      _b.setValues(
+        Tuning.spotlightHalfWidth,
+        Tuning.spotlightHalfHeight,
+        Tuning.spotlightHalfWidth,
+      );
+      centerRate = 4.5;
+      shrinkRate = 2.6;
+    } else if (_hasAction) {
+      _a.setFrom(_wantSubject);
+      _b.setFrom(_wantSubjectHalf);
+      _floorSubject(_b);
+    } else {
+      _contentSubject(_a, _b);
+      _floorSubject(_b);
+    }
+    _ease(_subject, _a, centerRate, dt);
+    _subjectHalf
+      ..x = _easeSize(_subjectHalf.x, _b.x, shrinkRate, dt)
+      ..y = _easeSize(_subjectHalf.y, _b.y, shrinkRate, dt)
+      ..z = _easeSize(_subjectHalf.z, _b.z, shrinkRate, dt);
+  }
+
+  /// Widens quickly, tightens slowly, so the frame never chases a block
+  /// that twitches.
+  static double _easeSize(double value, double goal, double shrink, double dt) {
+    final rate = goal > value ? 6.0 : shrink;
+    return value + (goal - value) * (1 - math.exp(-rate * dt));
+  }
+
+  // ---------------------------------------------------------------- modes
 
   void setMode(CameraMode mode, {bool snap = false}) {
     if (snap) _snap = true;
     if (mode == _mode) return;
-    if (mode == CameraMode.celebrate) {
-      _celebrateAngle = math.atan2(eye.x - focus.x, eye.z - focus.z);
+    _fromEye.setFrom(eye);
+    _fromTarget.setFrom(target);
+    _fromFov = fovDeg;
+    _blend = 0;
+    _blendSeconds = _blendFor(_mode, mode);
+    if (mode == CameraMode.follow) {
+      _releaseYawDeg = aimYawDeg;
+      _flight = 0;
     }
     _mode = mode;
     _modeTime = 0;
   }
+
+  static double _blendFor(CameraMode from, CameraMode to) => switch (to) {
+    CameraMode.menu => 1.8,
+    CameraMode.intro => 0.9,
+    CameraMode.aim => from == CameraMode.intro ? 0.0 : Tuning.aimReturnSeconds,
+    CameraMode.follow => 0.3,
+    CameraMode.hold => from == CameraMode.follow ? 0.45 : 0.8,
+    CameraMode.celebrate => 2.0,
+  };
 
   /// Adds camera shake, 0 to 1.
   void addShake(double amount) => _shake.addTrauma(amount);
 
   /// The shake to apply on top of the look-at this frame, as a local
   /// transform. Call once per frame.
-  vm.Matrix4 shakeTransform(double dt) => _shake.update(dt).toMatrix4();
+  vm.Matrix4 shakeTransform(double dt) {
+    // A long lens magnifies a turn of the camera: scale the turning part
+    // so the same hit moves the picture by the same share of the frame.
+    final lens = math.tan(fovDeg * math.pi / 360) / math.tan(24 * _d2r);
+    _shake.maxRotation.setValues(
+      Tuning.shakeTurn * lens,
+      Tuning.shakeTurn * lens,
+      Tuning.shakeTurn * 0.7 * lens,
+    );
+    return _shake.update(dt).toMatrix4();
+  }
 
   /// Advances by [dt] real seconds.
   void update(double dt) {
+    if (!_solved) _solve();
     _modeTime += dt;
     _clock += dt;
-    var eyeRate = 4.0;
-    var targetRate = 5.0;
+    _updateSubject(dt);
+    var rate = 10.0;
     switch (_mode) {
       case CameraMode.menu:
         _menuPose();
-        eyeRate = 1.5;
-        targetRate = 1.5;
+        rate = 2;
       case CameraMode.intro:
         _introPose();
-        eyeRate = 6;
-        targetRate = 6;
+        rate = 14;
       case CameraMode.aim:
-        _aimPose(_wantEye, _wantTarget, aimYawDeg, pull);
-        eyeRate = 5;
-        targetRate = 6;
+        _aimPose(_wantEye, _wantTarget, aimYawDeg, pull, pouch);
+        _wantFov = 2 * math.atan(_aimTan) / _d2r;
+        rate = 10;
       case CameraMode.follow:
         _followPose();
-        eyeRate = 3.2;
-        targetRate = 7;
+        rate = 12;
       case CameraMode.hold:
         _holdPose(_wantEye, _wantTarget);
-        eyeRate = 2.4;
-        targetRate = 3;
+        _wantFov = _holdFov();
+        rate = 5;
       case CameraMode.celebrate:
-        _celebratePose(dt);
-        eyeRate = 2;
-        targetRate = 2.5;
+        _celebratePose();
+        rate = 3;
     }
     if (_snap) {
       _snap = false;
+      _blendSeconds = 0;
       eye.setFrom(_wantEye);
       target.setFrom(_wantTarget);
+      fovDeg = _wantFov;
+    } else if (_blend < _blendSeconds) {
+      _blend += dt;
+      final u = (_blend / _blendSeconds).clamp(0.0, 1.0);
+      final k = u * u * u * (u * (u * 6 - 15) + 10);
+      _mix(eye, _fromEye, _wantEye, k);
+      _mix(target, _fromTarget, _wantTarget, k);
+      fovDeg = _fromFov + (_wantFov - _fromFov) * k;
     } else {
-      _ease(eye, _wantEye, eyeRate, dt);
-      _ease(target, _wantTarget, targetRate, dt);
+      _ease(eye, _wantEye, rate, dt);
+      _ease(target, _wantTarget, rate, dt);
+      fovDeg += (_wantFov - fovDeg) * (1 - math.exp(-rate * dt));
     }
     _keepClear();
   }
+
+  /// Where [world] falls in the frame of the current pose: x and y run
+  /// from -1 to 1 across it (x to the right, y up). False when the point
+  /// is behind the camera.
+  bool project(vm.Vector3 world, vm.Vector2 out) =>
+      projectWith(eye, target, fovDeg, _aspect, world, out);
+
+  static bool projectWith(
+    vm.Vector3 eye,
+    vm.Vector3 target,
+    double fovDeg,
+    double aspect,
+    vm.Vector3 world,
+    vm.Vector2 out,
+  ) {
+    var fx = target.x - eye.x;
+    var fy = target.y - eye.y;
+    var fz = target.z - eye.z;
+    final fl = math.sqrt(fx * fx + fy * fy + fz * fz);
+    if (fl < 1e-6) return false;
+    fx /= fl;
+    fy /= fl;
+    fz /= fl;
+    // right = forward x up, up = right x forward.
+    var rx = -fz;
+    var rz = fx;
+    final rl = math.sqrt(rx * rx + rz * rz);
+    if (rl < 1e-6) return false;
+    rx /= rl;
+    rz /= rl;
+    final ux = -rz * fy;
+    final uy = rz * fx - rx * fz;
+    final uz = rx * fy;
+    final ox = world.x - eye.x;
+    final oy = world.y - eye.y;
+    final oz = world.z - eye.z;
+    final depth = ox * fx + oy * fy + oz * fz;
+    if (depth < 0.1) return false;
+    final t = math.tan(fovDeg * math.pi / 360);
+    out
+      ..x = (ox * rx + oz * rz) / depth / (t * aspect)
+      ..y = (ox * ux + oy * uy + oz * uz) / depth / t;
+    return true;
+  }
+
+  // ----------------------------------------------------------------- math
 
   static void _ease(vm.Vector3 value, vm.Vector3 goal, double rate, double dt) {
     final k = 1 - math.exp(-rate * dt);
@@ -160,37 +543,218 @@ class CameraDirector {
     value.z += (goal.z - value.z) * k;
   }
 
-  /// Never under the ground, never inside the structure.
+  static void _mix(vm.Vector3 out, vm.Vector3 a, vm.Vector3 b, double k) {
+    out.setValues(
+      a.x + (b.x - a.x) * k,
+      a.y + (b.y - a.y) * k,
+      a.z + (b.z - a.z) * k,
+    );
+  }
+
+  static double _smooth(double u) {
+    final t = u.clamp(0.0, 1.0);
+    return t * t * (3 - 2 * t);
+  }
+
+  /// Angle of a point above the horizon as seen from [from].
+  static double _elevation(vm.Vector3 from, double x, double y, double z) {
+    final dx = x - from.x;
+    final dz = z - from.z;
+    return math.atan2(y - from.y, math.sqrt(dx * dx + dz * dz));
+  }
+
+  /// Heading of a point as seen from [from]: 0 is downrange (-Z), positive
+  /// to the right (+X).
+  static double _bearing(vm.Vector3 from, double x, double z) =>
+      math.atan2(x - from.x, -(z - from.z));
+
+  static void _direction(vm.Vector3 out, double yaw, double pitch) {
+    final flat = math.cos(pitch);
+    out.setValues(math.sin(yaw) * flat, math.sin(pitch), -math.cos(yaw) * flat);
+  }
+
+  /// A spot [back] behind the pouch's rest, [side] to its right and
+  /// [height] up, for a rig that faces [yaw].
+  void _rigEye(
+    vm.Vector3 out,
+    double yaw,
+    double back,
+    double side,
+    double height,
+  ) {
+    final s = math.sin(yaw);
+    final c = math.cos(yaw);
+    out.setValues(
+      slingRest.x - s * back + c * side,
+      height,
+      slingRest.z + c * back + s * side,
+    );
+  }
+
+  /// Aims a camera at [from] so that [subject] lands at ([sx], [sy]) in the
+  /// frame (-1 to 1, x right, y up), for a lens of half-height [fovTan].
+  void _lookWithOffset(
+    vm.Vector3 from,
+    vm.Vector3 subject,
+    double fovTan,
+    double sx,
+    double sy,
+    vm.Vector3 outTarget,
+  ) {
+    final yaw =
+        _bearing(from, subject.x, subject.z) - math.atan(sx * fovTan * _aspect);
+    final pitch =
+        _elevation(from, subject.x, subject.y, subject.z) -
+        math.atan(sy * fovTan);
+    _direction(_dir, yaw, pitch);
+    final reach = from.distanceTo(subject);
+    outTarget.setValues(
+      from.x + _dir.x * reach,
+      from.y + _dir.y * reach,
+      from.z + _dir.z * reach,
+    );
+  }
+
+  /// Never under the ground, in the scenery, in a cliff, in the structure
+  /// or in the slingshot.
   void _keepClear() {
-    if (eye.y < 0.9) eye.y = 0.9;
-    final dx = eye.x - focus.x;
-    final dy = eye.y - focus.y;
-    final dz = eye.z - focus.z;
-    final distance = math.sqrt(dx * dx + dy * dy + dz * dz);
-    final clear = focusRadius + 2.5;
-    if (distance < clear && distance > 1e-3) {
-      final push = clear / distance;
-      eye.setValues(
-        focus.x + dx * push,
-        focus.y + dy * push,
-        focus.z + dz * push,
-      );
-      if (eye.y < 0.9) eye.y = 0.9;
+    if (eye.y < Tuning.cameraMinHeight) eye.y = Tuning.cameraMinHeight;
+    // The fences run at x = +-16.2 with trees behind them.
+    if (eye.x > Tuning.cameraMaxX) eye.x = Tuning.cameraMaxX;
+    if (eye.x < -Tuning.cameraMaxX) eye.x = -Tuning.cameraMaxX;
+    for (var i = 0; i < _pillars.length; i += 4) {
+      final clear = _pillars[i + 2] + 1.5;
+      if (eye.y > _pillars[i + 3] + 1.2) continue;
+      _pushOut(_pillars[i], _pillars[i + 1], clear);
+    }
+    if (eye.y < slingRest.y + 1.3) {
+      _pushOut(slingRest.x, slingRest.z - 0.32, 2.4);
+    }
+    const pad = 1.5;
+    if (eye.x > contentMin.x - pad &&
+        eye.x < contentMax.x + pad &&
+        eye.z > contentMin.z - pad &&
+        eye.z < contentMax.z + pad &&
+        eye.y < contentMax.y + pad) {
+      eye.y = contentMax.y + pad;
     }
   }
 
-  void _menuPose() {
-    // Orbit a point between the slingshot and the structure.
-    final cx = slingRest.x + (focus.x - slingRest.x) * 0.72;
-    final cz = slingRest.z + (focus.z - slingRest.z) * 0.72;
-    final angle = 0.75 + _clock * 0.06;
-    final radius = focusRadius * 1.5 + 13;
-    _wantEye.setValues(
-      cx + math.sin(angle) * radius,
-      5.5 + 1.5 * math.sin(_clock * 0.13),
-      cz + math.cos(angle) * radius,
+  /// Moves the eye sideways out of an upright cylinder.
+  void _pushOut(double x, double z, double radius) {
+    final dx = eye.x - x;
+    final dz = eye.z - z;
+    final d2 = dx * dx + dz * dz;
+    if (d2 >= radius * radius) return;
+    if (d2 < 1e-6) {
+      eye.z = z + radius;
+      return;
+    }
+    final k = radius / math.sqrt(d2);
+    eye
+      ..x = x + dx * k
+      ..z = z + dz * k;
+  }
+
+  // ------------------------------------------------------------ aiming view
+
+  /// Works out the aiming rig for this level: how high the eye sits, how far
+  /// the view is tilted and how long the lens is.
+  ///
+  /// The eye stands [Tuning.aimBack] behind the pouch and [Tuning.aimSide]
+  /// beside it. It is raised until the fork's tips sit below the foot of
+  /// everything in the level, so the slingshot is never drawn over a target.
+  /// Then the lens is made as long as it can be with the drawn pouch near
+  /// the bottom of the frame and the top of the structure near the top.
+  void _solve() {
+    _solved = true;
+    _aimBearing = math.atan2(focus.x - slingRest.x, -(focus.z - slingRest.z));
+
+    const forkRise = 0.15;
+    const forkAhead = 0.32;
+    final gap = Tuning.aimForkGapDeg * _d2r;
+    var height = slingRest.y + Tuning.aimMinRise;
+    while (height < Tuning.aimMaxHeight) {
+      _rigEye(_a, _aimBearing, Tuning.aimBack, Tuning.aimSide, height);
+      final fork = _elevation(
+        _a,
+        slingRest.x,
+        slingRest.y + forkRise,
+        slingRest.z - forkAhead,
+      );
+      var foot = double.infinity;
+      for (var i = 0; i < _spots.length; i += 4) {
+        final e = _elevation(_a, _spots[i], _spots[i + 2], _spots[i + 1]);
+        if (e < foot) foot = e;
+      }
+      if (foot - fork >= gap) break;
+      height += 0.1;
+    }
+    _aimHeight = height;
+
+    // The two things the frame is hung between, seen from where the eye is
+    // at a typical pull.
+    const fit = Tuning.aimFitPull;
+    _rigEye(
+      _a,
+      _aimBearing,
+      Tuning.aimBack + Tuning.aimPullBack * fit,
+      Tuning.aimSide,
+      height + Tuning.aimPullRise * fit,
     );
-    _wantTarget.setValues(cx, 1.6 + focus.y * 0.4, cz);
+    _direction(_dir, _aimBearing, Tuning.defaultPitchDeg * _d2r);
+    const stretch = Tuning.maxStretch * fit;
+    final bottom = _elevation(
+      _a,
+      slingRest.x - _dir.x * stretch,
+      slingRest.y - _dir.y * stretch - rockRadius,
+      slingRest.z - _dir.z * stretch,
+    );
+    var top = bottom + 0.05;
+    for (var i = 0; i < _spots.length; i += 4) {
+      final e = _elevation(
+        _a,
+        _spots[i],
+        _spots[i + 3] + Tuning.aimHeadroom,
+        _spots[i + 1],
+      );
+      if (e > top) top = e;
+    }
+    const kt = Tuning.aimTopAnchor;
+    const kb = Tuning.aimBottomAnchor;
+    var lo = bottom;
+    var hi = top;
+    for (var i = 0; i < 40; i++) {
+      final mid = (lo + hi) / 2;
+      if (math.tan(top - mid) * kb > math.tan(mid - bottom) * kt) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    var t = math.tan(top - (lo + hi) / 2) / kt;
+    // Wide enough for the level's focus sphere, whatever its height.
+    final reach = _a.distanceTo(focus);
+    final sphere = math.tan(math.asin(math.min(0.95, focusRadius / reach)));
+    t = math.max(t, sphere / (Tuning.aimSphereFill * _aspect));
+    t = t.clamp(
+      math.tan(Tuning.aimFovMinDeg * _d2r / 2),
+      math.tan(Tuning.aimFovMaxDeg * _d2r / 2),
+    );
+    _aimTan = t;
+    // With the lens settled, the slingshot keeps its place at the bottom;
+    // only a structure too tall for the longest lens moves it down.
+    final pitchForPouch = bottom + math.atan(kb * t);
+    final pitchForTop = top - math.atan(Tuning.aimTopLimit * t);
+    _aimPitch = math.max(pitchForPouch, pitchForTop);
+
+    // Turn the view so the focus sits where it should across the frame,
+    // although the eye stands to one side of the slingshot.
+    _rigEye(_a, _aimBearing, Tuning.aimBack, Tuning.aimSide, height);
+    _aimToeIn =
+        _bearing(_a, focus.x, focus.z) -
+        _aimBearing -
+        math.atan(Tuning.aimFocusScreenX * t * _aspect);
   }
 
   void _aimPose(
@@ -198,124 +762,256 @@ class CameraDirector {
     vm.Vector3 outTarget,
     double yawDeg,
     double pull,
+    vm.Vector3? pouch,
   ) {
-    // Lean with the aim, but less, so the fork keeps framing the shot.
-    final yaw = yawDeg * 0.45 * math.pi / 180;
-    final fx = math.sin(yaw);
-    final fz = -math.cos(yaw);
-    final back = 6.2 + 3.0 * pull;
-    outEye.setValues(
-      slingRest.x - fx * back,
-      slingRest.y + 1.45 + 0.2 * pull,
-      slingRest.z - fz * back,
+    // The rig turns about the pouch's rest, so the slingshot keeps its
+    // place in the frame while the world swings to bring the aim toward
+    // the middle. It follows only part of the way, and never so far that
+    // the level's focus leaves the frame.
+    final engaged = _smooth(pull / Tuning.aimYawPullFull);
+    var turn = yawDeg * _d2r - _aimBearing;
+    turn *= Tuning.aimYawFollow * engaged;
+    final limit = math.atan(Tuning.aimYawKeepFocus * _aimTan * _aspect);
+    turn = turn.clamp(-limit, limit);
+    final yaw = _aimBearing + turn;
+    _rigEye(
+      outEye,
+      yaw,
+      Tuning.aimBack + Tuning.aimPullBack * pull,
+      Tuning.aimSide,
+      _aimHeight + Tuning.aimPullRise * pull,
     );
-    // Look at a point between "straight ahead" and the structure.
-    final range = math.max(
-      16.0,
-      math.sqrt(
-        (focus.x - slingRest.x) * (focus.x - slingRest.x) +
-            (focus.z - slingRest.z) * (focus.z - slingRest.z),
-      ),
-    );
-    final ax = slingRest.x + fx * range;
-    final az = slingRest.z + fz * range;
+    var pitch = _aimPitch;
+    if (pouch != null) {
+      // A deep or steep pull takes the pouch down the frame: tilt after it.
+      final floor =
+          _elevation(outEye, pouch.x, pouch.y - rockRadius, pouch.z) +
+          math.atan(Tuning.aimPouchFloor * _aimTan);
+      if (pitch > floor) pitch = floor;
+    }
+    _direction(_dir, yaw + _aimToeIn, pitch);
+    final reach = outEye.distanceTo(focus);
     outTarget.setValues(
-      ax + (focus.x - ax) * 0.5,
-      math.max(1.6, focus.y * 0.75 + 0.8) - 1.3 * pull,
-      az + (focus.z - az) * 0.5,
+      outEye.x + _dir.x * reach,
+      outEye.y + _dir.y * reach,
+      outEye.z + _dir.z * reach,
     );
   }
 
-  void _holdPose(vm.Vector3 outEye, vm.Vector3 outTarget) {
-    // Stand off toward the slingshot, swung to one side and raised, far
-    // enough for the whole focus sphere to fit.
-    var tx = slingRest.x - focus.x;
-    var tz = slingRest.z - focus.z;
-    final flat = math.sqrt(tx * tx + tz * tz);
+  // -------------------------------------------------------- stand-off views
+
+  /// Stands off from the box at [center] toward the slingshot, swung
+  /// [swing] to the right and raised [elevation], just far enough for the
+  /// box to fill the given shares of a frame of half-height [fovTan].
+  void _framePose(
+    vm.Vector3 outEye,
+    vm.Vector3 center,
+    vm.Vector3 half,
+    double swing,
+    double elevation,
+    double fovTan, {
+    double fillWidth = Tuning.holdFillWidth,
+    double fillHeight = Tuning.holdFillHeight,
+  }) {
+    var tx = slingRest.x - center.x;
+    var tz = slingRest.z - center.z;
+    final flat = math.max(1e-3, math.sqrt(tx * tx + tz * tz));
     tx /= flat;
     tz /= flat;
-    final swing = 24 * math.pi / 180 * _holdSide;
     final c = math.cos(swing);
     final s = math.sin(swing);
     final dx = tx * c + tz * s;
     final dz = -tx * s + tz * c;
-    final distance = math.min(
-      focusRadius / _halfFovTan * 0.82 + 3,
-      flat * 0.92,
-    );
-    const elevation = 15 * math.pi / 180;
+    final radius = math.sqrt(half.x * half.x + half.z * half.z);
+    final ce = math.cos(elevation);
+    final se = math.sin(elevation);
+    final forWidth = (radius + Tuning.holdPad) / (fovTan * _aspect * fillWidth);
+    final forHeight =
+        (half.y * ce + radius * se + Tuning.holdPad) / (fovTan * fillHeight);
+    final distance = math
+        .max(forWidth, forHeight)
+        .clamp(Tuning.holdMinDistance, Tuning.holdMaxDistance);
     outEye.setValues(
-      focus.x + dx * distance * math.cos(elevation),
-      focus.y + distance * math.sin(elevation) + 1,
-      focus.z + dz * distance * math.cos(elevation),
+      center.x + dx * ce * distance,
+      center.y + se * distance,
+      center.z + dz * ce * distance,
     );
-    outTarget.setValues(focus.x, focus.y + focusRadius * 0.08, focus.z);
+  }
+
+  double _holdFov() =>
+      spotlight != null ? Tuning.spotlightFovDeg : Tuning.holdFovDeg;
+
+  void _holdPose(vm.Vector3 outEye, vm.Vector3 outTarget) {
+    _framePose(
+      outEye,
+      _subject,
+      _subjectHalf,
+      _holdSide * Tuning.holdSwingDeg * _d2r,
+      Tuning.holdElevationDeg * _d2r,
+      math.tan(Tuning.holdFovDeg * _d2r / 2),
+    );
+    outTarget.setFrom(_subject);
   }
 
   void _followPose() {
-    final rockAt = rock;
-    _holdPose(_b, _c);
-    if (rockAt == null) {
-      _wantEye.setFrom(_b);
-      _wantTarget.setFrom(_c);
-      return;
+    // From the aiming spot to the stand-off spot as the rock covers the
+    // ground between the slingshot and what it is about to hit, so the
+    // camera arrives as the rock does.
+    _aimPose(_a, _b, _releaseYawDeg, 0, null);
+    _holdPose(_c, _d);
+    final at = rock;
+    if (at != null) {
+      final gx = at.x - slingRest.x;
+      final gz = at.z - slingRest.z;
+      final sx = _subject.x - slingRest.x;
+      final sz = _subject.z - slingRest.z;
+      final total = math.max(4.0, math.sqrt(sx * sx + sz * sz) - 1.5);
+      final p = math.sqrt(gx * gx + gz * gz) / total;
+      // Never backwards: a rock that bounces back must not rewind the move.
+      if (p > _flight) _flight = p.clamp(0.0, 1.0);
     }
-    _aimPose(_a, _wantTarget, aimYawDeg, 0);
-    // How far along the way to the structure the rock is.
-    final total = (focus.z - slingRest.z).abs() - focusRadius * 0.5;
-    final gone = (rockAt.z - slingRest.z).abs();
-    final p = (gone / math.max(total, 1)).clamp(0.0, 1.0);
-    final s = p * p * (3 - 2 * p);
-    // Drift from the aiming spot toward the stand-off spot, lifted a little
-    // so the arc stays in frame, and keep the eye on the rock.
-    _wantEye.setValues(
-      _a.x + (_b.x - _a.x) * s * 0.8,
-      _a.y + (_b.y - _a.y) * s * 0.8 + 1.2 * math.sin(math.pi * p),
-      _a.z + (_b.z - _a.z) * s * 0.8,
+    final p = _flight;
+    final s = _smooth(p);
+    final arc = math.sin(math.pi * p);
+    _mix(_wantEye, _a, _c, s);
+    _wantEye.y += Tuning.followLift * arc;
+    _mix(_wantTarget, _b, _d, s);
+    if (at != null) {
+      // Lean the view toward the rock while it is in the air.
+      final lean = Tuning.followLookAtRock * arc;
+      _wantTarget
+        ..x += (at.x - _wantTarget.x) * lean
+        ..y += (at.y - _wantTarget.y) * lean
+        ..z += (at.z - _wantTarget.z) * lean;
+    }
+    final aimFov = 2 * math.atan(_aimTan) / _d2r;
+    // The lens opens up mid-flight, which is what sells the speed.
+    _wantFov =
+        aimFov + (Tuning.holdFovDeg - aimFov) * s + Tuning.followFovKick * arc;
+  }
+
+  void _celebratePose() {
+    // Sweep across the front of the structure and back.
+    final sweep = 0.5 - 0.5 * math.cos(_modeTime * Tuning.celebrateRate);
+    final swing =
+        _holdSide *
+        (Tuning.holdSwingDeg - Tuning.celebrateSweepDeg * sweep) *
+        _d2r;
+    _contentSubject(_a, _b);
+    _floorSubject(_b);
+    _framePose(
+      _wantEye,
+      _a,
+      _b,
+      swing,
+      Tuning.celebrateElevationDeg * _d2r,
+      math.tan(Tuning.celebrateFovDeg * _d2r / 2),
     );
-    final lead = 0.25 + 0.5 * s;
-    _wantTarget.setValues(
-      rockAt.x + (_c.x - rockAt.x) * lead,
-      rockAt.y + (_c.y - rockAt.y) * lead,
-      rockAt.z + (_c.z - rockAt.z) * lead,
+    _wantTarget.setFrom(_a);
+    _wantFov = Tuning.celebrateFovDeg;
+  }
+
+  // ------------------------------------------------------- intro and menu
+
+  /// The establishing shot: the whole stage (structure and cliffs) from the
+  /// front, low in the frame so the level's name card can sit above it.
+  void _showcasePose(vm.Vector3 outEye, vm.Vector3 outTarget, double u) {
+    final fovTan = math.tan(Tuning.introFovDeg * _d2r / 2);
+    _c
+      ..setFrom(_stageMin)
+      ..add(_stageMax)
+      ..scale(0.5);
+    _d
+      ..setFrom(_stageMax)
+      ..sub(_stageMin)
+      ..scale(0.5);
+    final swing =
+        (Tuning.introSwingFromDeg +
+            (Tuning.introSwingToDeg - Tuning.introSwingFromDeg) * u) *
+        _d2r;
+    // The band of the frame the stage may fill, as shares of it.
+    const band = (Tuning.introBandTop - Tuning.introBandBottom) / 2;
+    _framePose(
+      outEye,
+      _c,
+      _d,
+      swing,
+      Tuning.introElevationDeg * _d2r,
+      fovTan,
+      fillWidth: 0.84,
+      fillHeight: band,
+    );
+    _lookWithOffset(
+      outEye,
+      _c,
+      fovTan,
+      0,
+      (Tuning.introBandTop + Tuning.introBandBottom) / 2,
+      outTarget,
     );
   }
 
   void _introPose() {
     final u = (_modeTime / introSeconds).clamp(0.0, 1.0);
-    final e = u * u * (3 - 2 * u);
-    final r = focusRadius;
-    // Start high behind the structure, sweep over it, land at the sling.
-    _a.setValues(focus.x - r * 1.0, focus.y + r * 0.7 + 3, focus.z - r * 0.9);
-    _b.setValues(focus.x + r * 0.9, focus.y + r * 1.0 + 5, focus.z + r * 1.6);
-    _aimPose(_c, _wantTarget, 0, 0);
-    final k0 = (1 - e) * (1 - e);
-    final k1 = 2 * e * (1 - e);
-    final k2 = e * e;
-    _wantEye.setValues(
-      _a.x * k0 + _b.x * k1 + _c.x * k2,
-      _a.y * k0 + _b.y * k1 + _c.y * k2,
-      _a.z * k0 + _b.z * k1 + _c.z * k2,
-    );
-    // Watch the structure for the first half, then settle on the aim view.
-    final w = ((u - 0.4) / 0.6).clamp(0.0, 1.0);
-    final t = w * w * (3 - 2 * w);
-    _wantTarget.setValues(
-      focus.x + (_wantTarget.x - focus.x) * t,
-      focus.y + (_wantTarget.y - focus.y) * t,
-      focus.z + (_wantTarget.z - focus.z) * t,
-    );
+    _aimPose(_a, _b, _aimBearing / _d2r, 0, null);
+    final aimFov = 2 * math.atan(_aimTan) / _d2r;
+    if (!introShowcase) {
+      // A retry: drop in from a little above and behind the aiming spot.
+      final k = 1 - _smooth(u);
+      _wantEye.setValues(
+        _a.x - math.sin(_aimBearing) * Tuning.introRetryBack * k,
+        _a.y + Tuning.introRetryRise * k,
+        _a.z + math.cos(_aimBearing) * Tuning.introRetryBack * k,
+      );
+      _wantTarget.setFrom(_b);
+      _wantFov = aimFov + 3 * k;
+      return;
+    }
+    const share = Tuning.introShowcaseShare;
+    // Drift across the front of the structure. The drift carries on
+    // through the pull back, so the camera never stands still.
+    _showcasePose(_wantEye, _wantTarget, u / share);
+    _wantFov = Tuning.introFovDeg;
+    if (u <= share) return;
+    // Then pull back over the meadow and land behind the slingshot.
+    final ub = (u - share) / (1 - share);
+    final s = ub * ub * ub * (ub * (ub * 6 - 15) + 10);
+    _mix(_wantEye, _wantEye, _a, s);
+    _wantEye.y += Tuning.introLift * math.sin(math.pi * s);
+    _mix(_wantTarget, _wantTarget, _b, s);
+    _wantFov = Tuning.introFovDeg + (aimFov - Tuning.introFovDeg) * s;
   }
 
-  void _celebratePose(double dt) {
-    _celebrateAngle += dt * 0.28;
-    final distance = focusRadius / _halfFovTan * 0.8 + 3;
-    const elevation = 17 * math.pi / 180;
-    _wantEye.setValues(
-      focus.x + math.sin(_celebrateAngle) * distance * math.cos(elevation),
-      focus.y + distance * math.sin(elevation) + 1,
-      focus.z + math.cos(_celebrateAngle) * distance * math.cos(elevation),
+  void _menuPose() {
+    // Behind the slingshot and off to its left, drifting slowly: the
+    // slingshot stands in the lower right of the frame and the structure in
+    // the clear band between the title and the Play button.
+    final t = _clock;
+    _rigEye(
+      _wantEye,
+      _aimBearing,
+      Tuning.menuBack + 0.8 * math.sin(t * 0.11),
+      Tuning.menuSide + Tuning.menuSway * math.sin(t * 0.16),
+      Tuning.menuHeight + 0.3 * math.sin(t * 0.09 + 1),
     );
-    _wantTarget.setValues(focus.x, focus.y + focusRadius * 0.1, focus.z);
+    _contentSubject(_a, _b);
+    // A lens that gives the focus sphere its share of the width.
+    final fx = focus.x - slingRest.x;
+    final fz = focus.z - slingRest.z;
+    final reach = math.sqrt(fx * fx + fz * fz) + Tuning.menuBack;
+    final fovTan = (focusRadius / reach / Tuning.menuSphereFill / _aspect)
+        .clamp(
+          math.tan(Tuning.menuFovMinDeg * _d2r / 2),
+          math.tan(Tuning.menuFovMaxDeg * _d2r / 2),
+        );
+    _lookWithOffset(
+      _wantEye,
+      _a,
+      fovTan,
+      Tuning.menuScreenX,
+      Tuning.menuScreenY,
+      _wantTarget,
+    );
+    _wantFov = 2 * math.atan(fovTan) / _d2r;
   }
 }

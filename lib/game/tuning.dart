@@ -248,14 +248,205 @@ abstract final class Tuning {
   static const double pullScreenFraction = 0.40;
   static const double yawScreenFraction = 0.42;
 
+  /// Elevation per notch of the mouse wheel and per press (or repeat) of
+  /// W, S or an arrow key: the whole range is two dozen notches, and one
+  /// notch moves the landing spot by a meter or two at the usual ranges.
+  static const double pitchPerWheelNotchDeg = 2.0;
+  static const double pitchPerKeyDeg = 1.5;
+
+  /// Changing the elevation with no pull in progress shows the arc of a
+  /// pull this strong for this long, so the change can be seen.
+  static const double pitchHintPower = 0.5;
+  static const double pitchHintSeconds = 1.0;
+
   /// The preview shows this much of the flight.
   static const double previewSeconds = 0.62;
   static const int previewPoints = 14;
 
   // ---------------------------------------------------------------- camera
+  //
+  // Screen positions below are shares of the frame from its middle: 0 is
+  // the center, +1 the top (or right) edge, -1 the bottom (or left) edge.
+  // The HUD sits in the four corners, the goal counter at the top center
+  // (above 0.78) and the first-shot hint at the bottom center (below
+  // -0.78); the menu's title covers the top middle and its Play button the
+  // bottom middle.
 
-  static const double cameraFovDeg = 48;
-  static const double introSeconds = 2.8;
+  /// The lens before any level is loaded.
+  static const double cameraFovDeg = 34;
+
+  /// Never lower than this above the ground, never farther out sideways
+  /// than this (the fences stand at 16.2 with bushes and trees on them).
+  static const double cameraMinHeight = 1.2;
+  static const double cameraMaxX = 13.0;
+
+  // Aiming view. The eye stands behind and to the left of the slingshot
+  // (the sunlit side), so the slingshot sits low and right of center and
+  // the trajectory dots run up and across to the target instead of piling
+  // up on top of it.
+
+  /// How far behind the pouch's rest the eye stands, and how far to its
+  /// right (negative is left). At 11.5 m the fork is as wide in the frame
+  /// as it was from 6 m through the old wide lens, and the structure is
+  /// half as large again.
+  static const double aimBack = 11.5;
+  static const double aimSide = -1.7;
+
+  /// The eye is raised from [aimMinRise] above the pouch until the fork's
+  /// tips sit [aimForkGapDeg] below the foot of everything in the level, so
+  /// the slingshot is never drawn over a target; never above
+  /// [aimMaxHeight].
+  static const double aimMinRise = 0.9;
+  static const double aimMaxHeight = 7.5;
+  static const double aimForkGapDeg = 1.0;
+
+  /// The lens is fitted with the pouch drawn this far sitting at
+  /// -[aimBottomAnchor] and the top of the structure plus [aimHeadroom]
+  /// meters at +[aimTopAnchor]. Deeper or steeper pulls tilt the view down
+  /// to keep the pouch above -[aimPouchFloor]; a structure too tall for
+  /// the widest lens may reach up to +[aimTopLimit].
+  static const double aimFitPull = 0.75;
+  static const double aimBottomAnchor = 0.76;
+  static const double aimTopAnchor = 0.60;
+  static const double aimTopLimit = 0.86;
+  static const double aimHeadroom = 0.9;
+  static const double aimPouchFloor = 0.84;
+
+  /// The lens is never longer or wider than this, and always wide enough
+  /// for the level's focus sphere to span no more than [aimSphereFill] of
+  /// the frame's width.
+  static const double aimFovMinDeg = 22;
+  static const double aimFovMaxDeg = 40;
+  static const double aimSphereFill = 0.92;
+
+  /// Where the level's focus sits across the frame: a little left of
+  /// center, to balance the slingshot on the right.
+  static const double aimFocusScreenX = -0.05;
+
+  /// At full pull the eye has eased this far back and up: the stretch is
+  /// felt in the camera as well as in the bands.
+  static const double aimPullBack = 1.2;
+  static const double aimPullRise = 0.2;
+
+  /// The view turns with the aim by this share of the angle between the
+  /// aim and the level's focus, once the pull has reached
+  /// [aimYawPullFull], but never so far that the focus is more than
+  /// [aimYawKeepFocus] of the way to the frame's edge.
+  static const double aimYawFollow = 0.7;
+  static const double aimYawPullFull = 0.2;
+  static const double aimYawKeepFocus = 0.55;
+
+  /// The move from the stand-off view back behind the slingshot.
+  static const double aimReturnSeconds = 1.0;
+
+  // Flight. The camera travels from the aiming spot to the stand-off spot
+  // as the rock covers the ground to its target, so it arrives with it.
+
+  /// Extra height in the middle of the move, how far the view leans toward
+  /// the rock in mid-air, and how much the lens opens up mid-flight (the
+  /// widening is what sells the speed).
+  static const double followLift = 0.8;
+  static const double followLookAtRock = 0.45;
+  static const double followFovKick = 7;
+
+  // Stand-off view: frames what the shot set in motion, from the
+  // slingshot's side of it.
+
+  static const double holdFovDeg = 34;
+
+  /// Swung this far to one side and raised this far, so the face the rock
+  /// hit, the top of the structure and the ground it falls on all show.
+  static const double holdSwingDeg = 27;
+  static const double holdElevationDeg = 15;
+
+  /// The framed box, with [holdPad] meters around it, fills up to these
+  /// shares of the frame.
+  static const double holdFillWidth = 0.80;
+  static const double holdFillHeight = 0.74;
+  static const double holdPad = 0.6;
+  static const double holdMinDistance = 7.5;
+  static const double holdMaxDistance = 44;
+
+  /// The box is never smaller than this (half sizes in meters; the width
+  /// also never under this share of the level's focus radius), so a single
+  /// tumbling block does not get an extreme close-up.
+  static const double holdMinHalfWidth = 2.3;
+  static const double holdMinRadiusShare = 0.3;
+  static const double holdMinHalfHeight = 1.7;
+
+  /// Debris counts toward the box until it is this share of the focus
+  /// radius outside the level as built; a block that skids farther is left
+  /// to leave the frame.
+  static const double holdArenaGrow = 0.6;
+
+  /// A shot that lands within this of the line from the slingshot to the
+  /// focus is watched from the left; farther right, from the right.
+  static const double holdSideDeadband = 1.0;
+
+  /// Something has to have moved this far from where it stood when the
+  /// rock left to count as part of the action.
+  static const double actionMoveDistance = 0.15;
+
+  /// The slow-motion beat closes in on the last villager: a box of these
+  /// half sizes around it, through a slightly longer lens.
+  static const double spotlightHalfWidth = 2.4;
+  static const double spotlightHalfHeight = 1.8;
+  static const double spotlightFovDeg = 30;
+
+  // After a win: a slow sweep across the front of the structure.
+
+  static const double celebrateFovDeg = 36;
+  static const double celebrateElevationDeg = 17;
+  static const double celebrateSweepDeg = 50;
+  static const double celebrateRate = 0.24;
+
+  // Intro: an establishing shot from the front, low in the frame under the
+  // level's name card, then a pull back to the slingshot.
+
+  static const double introSeconds = 3.6;
+
+  /// A retry skips the establishing shot.
+  static const double introRetrySeconds = 1.3;
+  static const double introRetryBack = 5;
+  static const double introRetryRise = 2.2;
+
+  /// Share of the intro spent on the establishing shot.
+  static const double introShowcaseShare = 0.56;
+  static const double introFovDeg = 44;
+  static const double introElevationDeg = 8;
+
+  /// The camera drifts across the front between these angles from the line
+  /// to the slingshot (negative is the sunlit left).
+  static const double introSwingFromDeg = -17;
+  static const double introSwingToDeg = -3;
+
+  /// The band of the frame the stage is fitted into: under the name card.
+  static const double introBandTop = -0.10;
+  static const double introBandBottom = -0.94;
+  static const double introLift = 1.0;
+
+  // Menu: behind and to the left of the slingshot, drifting. The slingshot
+  // stands in the lower right, the structure in the clear band between the
+  // title and the Play button.
+
+  static const double menuBack = 10.0;
+  static const double menuSide = -4.6;
+  static const double menuSway = 0.45;
+  static const double menuHeight = 3.3;
+
+  /// Where the middle of the structure sits in the frame, and the share of
+  /// the frame's width the focus sphere is given.
+  static const double menuScreenX = -0.04;
+  static const double menuScreenY = -0.22;
+  static const double menuSphereFill = 0.6;
+  static const double menuFovMinDeg = 26;
+  static const double menuFovMaxDeg = 40;
+
+  /// Largest turn of the camera from shake, in radians at the old 48
+  /// degree lens (it is scaled with the lens so a hit moves the picture by
+  /// the same share of the frame through any of them).
+  static const double shakeTurn = 0.022;
+
   static const double slowMoScale = 0.3;
   static const double slowMoMaxRealSeconds = 2.6;
 }
