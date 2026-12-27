@@ -18,10 +18,16 @@ import 'package:vector_math/vector_math.dart' as vm;
 const double _dt = 1 / 60;
 const double _villagerHalf = 0.45;
 
+/// Where the intro's name card ends, as a share of the frame from its
+/// middle: 570 of 900 pixels down. The card stays up for the whole intro.
+const double _cardBottom = -0.27;
+
 /// The registered levels, the off-menu test levels and the camera fixtures:
 /// low and near, wide and far, on a cliff, and a ten meter keep.
 List<LevelSpec> _levels() => [
   ...Levels.all(),
+  Levels.testMeadow(),
+  Levels.testCliff(),
   Levels.testTnt(),
   Levels.stress(),
   ...CameraFixtures.all(),
@@ -291,6 +297,37 @@ void main() {
           );
         }
       });
+
+      test('${spec.id}: the steepest, deepest pull hides nobody', () {
+        final rest = Sling.defaultRest;
+        final yaw = Sling.aimAt(spec.focus)?.yawDeg ?? 0;
+        for (final turn in [-12.0, 0.0, 12.0]) {
+          final aim = SlingAim(
+            yawDeg: yaw + turn,
+            pitchDeg: Tuning.maxPitchDeg,
+            power: 1,
+          );
+          final director = _director(spec);
+          director
+            ..aimYawDeg = aim.yawDeg
+            ..pull = aim.power
+            ..pouch = Sling.pouchPosition(rest, aim);
+          _run(director, 1.5);
+          for (final v in spec.villagers) {
+            // The view tilts down after the pouch, but not so far that a
+            // villager goes off the top or up behind the goal counter,
+            // which is above 0.78 and 0.13 wide either side of the middle.
+            final head = _at(director, _head(v));
+            final who = '${spec.id} ${v.kind.name} turned $turn';
+            expect(head.y, lessThan(0.9), reason: who);
+            if (head.x.abs() < 0.17) {
+              expect(head.y, lessThan(0.78), reason: who);
+            }
+          }
+          final pouch = _at(director, director.pouch!);
+          expect(pouch.y, greaterThan(-0.97), reason: '${spec.id} $turn');
+        }
+      });
     }
   });
 
@@ -437,7 +474,7 @@ void main() {
             final who = '${spec.id} ${v.kind.name} at ${t.toStringAsFixed(2)}';
             expect(head.x.abs(), lessThan(0.95), reason: who);
             // Under the card, above the bottom edge.
-            expect(head.y, lessThan(Tuning.introBandTop + 0.03), reason: who);
+            expect(head.y, lessThan(_cardBottom), reason: who);
             expect(head.y, greaterThan(-0.97), reason: who);
           }
         }
@@ -478,19 +515,50 @@ void main() {
     for (final spec in Levels.all()) {
       test('${spec.id}: the structure sits between the title and Play', () {
         final director = _director(spec, mode: CameraMode.menu);
+        // The gap between the title and the Play button is a third of the
+        // frame. A structure thirty meters away fits it only up to six or
+        // seven meters of height, even through the menu's widest lens; a
+        // taller one is centered on the gap and runs behind both.
+        // The app only ever puts the first level behind the menu, so that
+        // one has to fit.
+        final fits = director.fovDeg < Tuning.menuFovMaxDeg - 0.5;
+        if (spec.id == Levels.all().first.id) {
+          expect(fits, isTrue, reason: 'the menu backdrop does not fit');
+        }
+        if (!fits) {
+          expect(
+            director.contentMax.y - director.contentMin.y,
+            greaterThan(7),
+            reason: '${spec.id} is short enough to fit',
+          );
+        }
         // A full minute of drift.
         for (var t = 0.0; t < 60; t += _dt) {
           director.update(_dt);
           var rightmost = -1.0;
+          var highest = -1.0;
+          var lowest = 1.0;
           for (final v in spec.villagers) {
             final p = _at(director, v.position);
             final who = '${spec.id} ${v.kind.name} at ${t.toStringAsFixed(1)}';
-            // The logo ends at y = +0.07, the Play button starts at -0.59
+            // The title ends at y = +0.08, the Play button starts at -0.59
             // and is 0.25 wide either side of the middle.
             expect(p.x.abs(), lessThan(0.75), reason: who);
-            expect(p.y, lessThan(0.05), reason: who);
-            expect(p.y, greaterThan(-0.56), reason: who);
+            if (fits) {
+              expect(p.y, lessThan(0.05), reason: who);
+              expect(p.y, greaterThan(-0.56), reason: who);
+            }
             rightmost = math.max(rightmost, p.x);
+            highest = math.max(highest, p.y);
+            lowest = math.min(lowest, p.y);
+          }
+          if (!fits) {
+            // Centered on the gap: as far over one end as over the other.
+            expect(
+              (highest + lowest) / 2,
+              closeTo(-0.26, 0.12),
+              reason: '${spec.id} at ${t.toStringAsFixed(1)}',
+            );
           }
           // The slingshot stands in the lower right, beside the structure.
           final pouch = _at(director, Sling.defaultRest);

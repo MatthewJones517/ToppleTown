@@ -154,6 +154,9 @@ class CameraDirector {
   final vm.Vector3 _b = vm.Vector3.zero();
   final vm.Vector3 _c = vm.Vector3.zero();
   final vm.Vector3 _d = vm.Vector3.zero();
+  double _spanTop = 0;
+  double _spanBottom = 0;
+  double _showcaseFov = Tuning.introFovDeg;
   final vm.Vector3 _dir = vm.Vector3.zero();
 
   static const double _d2r = math.pi / 180;
@@ -783,11 +786,17 @@ class CameraDirector {
     );
     var pitch = _aimPitch;
     if (pouch != null) {
-      // A deep or steep pull takes the pouch down the frame: tilt after it.
-      final floor =
-          _elevation(outEye, pouch.x, pouch.y - rockRadius, pouch.z) +
-          math.atan(Tuning.aimPouchFloor * _aimTan);
-      if (pitch > floor) pitch = floor;
+      // A deep or steep pull takes the pouch down the frame: tilt after it,
+      // but not so far that the top of the structure goes up behind the
+      // goal counter. Past that the pouch sinks toward the bottom edge.
+      final low = _elevation(outEye, pouch.x, pouch.y - rockRadius, pouch.z);
+      final floor = low + math.atan(Tuning.aimPouchFloor * _aimTan);
+      if (pitch > floor) {
+        _span(outEye, yaw + _aimToeIn);
+        final hold = _spanTop - math.atan(Tuning.aimTopHold * _aimTan);
+        final edge = low + math.atan(Tuning.aimPouchEdge * _aimTan);
+        pitch = math.min(pitch, math.min(edge, math.max(floor, hold)));
+      }
     }
     _direction(_dir, yaw + _aimToeIn, pitch);
     final reach = outEye.distanceTo(focus);
@@ -803,7 +812,10 @@ class CameraDirector {
   /// Stands off from the box at [center] toward the slingshot, swung
   /// [swing] to the right and raised [elevation], just far enough for the
   /// box to fill the given shares of a frame of half-height [fovTan].
-  void _framePose(
+  ///
+  /// With [distance] it stands exactly that far off instead. Returns the
+  /// distance it stands at.
+  double _framePose(
     vm.Vector3 outEye,
     vm.Vector3 center,
     vm.Vector3 half,
@@ -812,6 +824,7 @@ class CameraDirector {
     double fovTan, {
     double fillWidth = Tuning.holdFillWidth,
     double fillHeight = Tuning.holdFillHeight,
+    double? distance,
   }) {
     var tx = slingRest.x - center.x;
     var tz = slingRest.z - center.z;
@@ -828,14 +841,67 @@ class CameraDirector {
     final forWidth = (radius + Tuning.holdPad) / (fovTan * _aspect * fillWidth);
     final forHeight =
         (half.y * ce + radius * se + Tuning.holdPad) / (fovTan * fillHeight);
-    final distance = math
-        .max(forWidth, forHeight)
-        .clamp(Tuning.holdMinDistance, Tuning.holdMaxDistance);
+    final off =
+        distance ??
+        math
+            .max(forWidth, forHeight)
+            .clamp(Tuning.holdMinDistance, Tuning.holdMaxDistance);
     outEye.setValues(
-      center.x + dx * ce * distance,
-      center.y + se * distance,
-      center.z + dz * ce * distance,
+      center.x + dx * ce * off,
+      center.y + se * off,
+      center.z + dz * ce * off,
     );
+    return off;
+  }
+
+  /// The highest and the lowest thing of the level (blocks, villagers and
+  /// the feet of the cliffs) as elevations seen from [from], left in
+  /// [_spanTop] and [_spanBottom].
+  ///
+  /// With [heading], the way the camera faces, they are the elevations
+  /// that put a thing straight ahead as high in the frame as it will be
+  /// where it stands: things off to the side sit farther from the middle
+  /// of a flat picture, up and down too.
+  void _span(vm.Vector3 from, [double? heading]) {
+    var top = -math.pi;
+    var bottom = math.pi;
+    for (var i = 0; i < _spots.length; i += 4) {
+      var t = _elevation(from, _spots[i], _spots[i + 3], _spots[i + 1]);
+      var b = _elevation(from, _spots[i], _spots[i + 2], _spots[i + 1]);
+      if (heading != null) {
+        final aside = math.max(
+          0.3,
+          math.cos(_bearing(from, _spots[i], _spots[i + 1]) - heading),
+        );
+        t = math.atan(math.tan(t) / aside);
+        b = math.atan(math.tan(b) / aside);
+      }
+      if (t > top) top = t;
+      if (b < bottom) bottom = b;
+    }
+    for (var i = 0; i < _pillars.length; i += 4) {
+      final foot = math.max(0.0, _pillars[i + 3] - platformCliffDepth);
+      final b = _elevation(from, _pillars[i], foot, _pillars[i + 1]);
+      if (b < bottom) bottom = b;
+    }
+    _spanTop = top;
+    _spanBottom = bottom;
+  }
+
+  /// Half-height of the lens through which things [span] radians apart, one
+  /// above the other, sit at [yBottom] and [yTop] of the frame.
+  static double _lensFor(double span, double yBottom, double yTop) {
+    var lo = 0.02;
+    var hi = 1.5;
+    for (var i = 0; i < 24; i++) {
+      final mid = (lo + hi) / 2;
+      if (math.atan(yTop * mid) - math.atan(yBottom * mid) < span) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    return (lo + hi) / 2;
   }
 
   double _holdFov() =>
@@ -916,7 +982,7 @@ class CameraDirector {
   /// The establishing shot: the whole stage (structure and cliffs) from the
   /// front, low in the frame so the level's name card can sit above it.
   void _showcasePose(vm.Vector3 outEye, vm.Vector3 outTarget, double u) {
-    final fovTan = math.tan(Tuning.introFovDeg * _d2r / 2);
+    var fovTan = math.tan(Tuning.introFovDeg * _d2r / 2);
     _c
       ..setFrom(_stageMin)
       ..add(_stageMax)
@@ -929,25 +995,50 @@ class CameraDirector {
         (Tuning.introSwingFromDeg +
             (Tuning.introSwingToDeg - Tuning.introSwingFromDeg) * u) *
         _d2r;
-    // The band of the frame the stage may fill, as shares of it.
-    const band = (Tuning.introBandTop - Tuning.introBandBottom) / 2;
-    _framePose(
-      outEye,
-      _c,
-      _d,
-      swing,
-      Tuning.introElevationDeg * _d2r,
-      fovTan,
-      fillWidth: 0.84,
-      fillHeight: band,
+    const elevation = Tuning.introElevationDeg * _d2r;
+    // The band of the frame the stage may fill: the name card covers
+    // everything above it for as long as the intro lasts.
+    const yTop = Tuning.introBandTop;
+    const yBottom = Tuning.introBandBottom;
+    final want = math.atan(yTop * fovTan) - math.atan(yBottom * fovTan);
+    // No closer than the stage's width allows; then as far off as it takes
+    // for its top and its foot to span the band.
+    final radius = math.sqrt(_d.x * _d.x + _d.z * _d.z);
+    final least = math.max(
+      Tuning.holdMinDistance,
+      (radius + Tuning.holdPad) / (fovTan * _aspect * 0.84),
     );
-    _lookWithOffset(
-      outEye,
-      _c,
-      fovTan,
-      0,
-      (Tuning.introBandTop + Tuning.introBandBottom) / 2,
-      outTarget,
+    var distance = least;
+    for (var i = 0; i < 4; i++) {
+      _framePose(outEye, _c, _d, swing, elevation, fovTan, distance: distance);
+      _span(outEye);
+      distance = (distance * (_spanTop - _spanBottom) / want).clamp(
+        least,
+        math.max(least, Tuning.introMaxDistance),
+      );
+    }
+    _framePose(outEye, _c, _d, swing, elevation, fovTan, distance: distance);
+    _span(outEye);
+    // A stage too tall for that gets a wider lens instead of more distance.
+    final span = _spanTop - _spanBottom;
+    if (span > want) {
+      fovTan = math.min(
+        _lensFor(span, yBottom, yTop),
+        math.tan(Tuning.introFovMaxDeg * _d2r / 2),
+      );
+    }
+    _showcaseFov = 2 * math.atan(fovTan) / _d2r;
+    // In the middle of the band, and with the top under the card whatever
+    // the lens could not fit.
+    final centered =
+        (_spanTop + _spanBottom) / 2 - math.atan((yTop + yBottom) / 2 * fovTan);
+    final under = _spanTop - math.atan(yTop * fovTan);
+    _direction(_dir, _bearing(outEye, _c.x, _c.z), math.max(centered, under));
+    final reach = outEye.distanceTo(_c);
+    outTarget.setValues(
+      outEye.x + _dir.x * reach,
+      outEye.y + _dir.y * reach,
+      outEye.z + _dir.z * reach,
     );
   }
 
@@ -971,7 +1062,7 @@ class CameraDirector {
     // Drift across the front of the structure. The drift carries on
     // through the pull back, so the camera never stands still.
     _showcasePose(_wantEye, _wantTarget, u / share);
-    _wantFov = Tuning.introFovDeg;
+    _wantFov = _showcaseFov;
     if (u <= share) return;
     // Then pull back over the meadow and land behind the slingshot.
     final ub = (u - share) / (1 - share);
@@ -979,7 +1070,7 @@ class CameraDirector {
     _mix(_wantEye, _wantEye, _a, s);
     _wantEye.y += Tuning.introLift * math.sin(math.pi * s);
     _mix(_wantTarget, _wantTarget, _b, s);
-    _wantFov = Tuning.introFovDeg + (aimFov - Tuning.introFovDeg) * s;
+    _wantFov = _showcaseFov + (aimFov - _showcaseFov) * s;
   }
 
   void _menuPose() {
@@ -995,21 +1086,32 @@ class CameraDirector {
       Tuning.menuHeight + 0.3 * math.sin(t * 0.09 + 1),
     );
     _contentSubject(_a, _b);
-    // A lens that gives the focus sphere its share of the width.
+    // A lens that fits the structure, top to foot, into the band between
+    // the title and the Play button, and gives the focus sphere no more
+    // than its share of the width.
+    const yTop = Tuning.menuBandTop;
+    const yBottom = Tuning.menuBandBottom;
+    _span(_wantEye);
     final fx = focus.x - slingRest.x;
     final fz = focus.z - slingRest.z;
     final reach = math.sqrt(fx * fx + fz * fz) + Tuning.menuBack;
-    final fovTan = (focusRadius / reach / Tuning.menuSphereFill / _aspect)
+    final fovTan = math
+        .max(
+          _lensFor(_spanTop - _spanBottom, yBottom, yTop),
+          focusRadius / reach / Tuning.menuSphereFill / _aspect,
+        )
         .clamp(
           math.tan(Tuning.menuFovMinDeg * _d2r / 2),
           math.tan(Tuning.menuFovMaxDeg * _d2r / 2),
         );
+    final pitch =
+        (_spanTop + _spanBottom) / 2 - math.atan((yTop + yBottom) / 2 * fovTan);
     _lookWithOffset(
       _wantEye,
       _a,
       fovTan,
       Tuning.menuScreenX,
-      Tuning.menuScreenY,
+      math.tan(_elevation(_wantEye, _a.x, _a.y, _a.z) - pitch) / fovTan,
       _wantTarget,
     );
     _wantFov = 2 * math.atan(fovTan) / _d2r;

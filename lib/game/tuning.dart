@@ -317,14 +317,18 @@ abstract final class Tuning {
   /// The lens is fitted with the pouch drawn this far sitting at
   /// -[aimBottomAnchor] and the top of the structure plus [aimHeadroom]
   /// meters at +[aimTopAnchor]. Deeper or steeper pulls tilt the view down
-  /// to keep the pouch above -[aimPouchFloor]; a structure too tall for
-  /// the widest lens may reach up to +[aimTopLimit].
+  /// to keep the pouch above -[aimPouchFloor], until the top of the
+  /// structure is at +[aimTopHold], just under the goal counter; from
+  /// there the pouch sinks instead, as far as -[aimPouchEdge]. A structure
+  /// too tall for the widest lens may reach up to +[aimTopLimit].
   static const double aimFitPull = 0.75;
   static const double aimBottomAnchor = 0.76;
-  static const double aimTopAnchor = 0.60;
+  static const double aimTopAnchor = 0.68;
   static const double aimTopLimit = 0.86;
-  static const double aimHeadroom = 0.9;
+  static const double aimHeadroom = 0.7;
   static const double aimPouchFloor = 0.84;
+  static const double aimTopHold = 0.72;
+  static const double aimPouchEdge = 0.95;
 
   /// The lens is never longer or wider than this, and always wide enough
   /// for the level's focus sphere to span no more than [aimSphereFill] of
@@ -434,9 +438,13 @@ abstract final class Tuning {
   static const double introSwingFromDeg = -17;
   static const double introSwingToDeg = -3;
 
-  /// The band of the frame the stage is fitted into: under the name card.
-  static const double introBandTop = -0.10;
+  /// The band of the frame the stage is fitted into: under the name card,
+  /// which ends at -0.27. A stage too tall to fit from [introMaxDistance]
+  /// away gets a wider lens, up to [introFovMaxDeg].
+  static const double introBandTop = -0.30;
   static const double introBandBottom = -0.94;
+  static const double introMaxDistance = 44;
+  static const double introFovMaxDeg = 58;
   static const double introLift = 1.0;
 
   // Menu: behind and to the left of the slingshot, drifting. The slingshot
@@ -448,10 +456,14 @@ abstract final class Tuning {
   static const double menuSway = 0.45;
   static const double menuHeight = 3.3;
 
-  /// Where the middle of the structure sits in the frame, and the share of
-  /// the frame's width the focus sphere is given.
+  /// Where the middle of the structure sits across the frame, the band it
+  /// is fitted into from top to bottom (the title's ribbon ends at +0.08,
+  /// the Play button starts at -0.59), and the share of the frame's width
+  /// the focus sphere is given. A structure too tall for the widest lens
+  /// stays centered on the band and runs over both ends of it.
   static const double menuScreenX = -0.04;
-  static const double menuScreenY = -0.22;
+  static const double menuBandTop = 0.03;
+  static const double menuBandBottom = -0.55;
   static const double menuSphereFill = 0.6;
   static const double menuFovMinDeg = 26;
   static const double menuFovMaxDeg = 40;
