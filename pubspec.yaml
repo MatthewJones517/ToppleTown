@@ -38,6 +38,7 @@ dependencies:
   flutter_scene: ^0.25.1
   flutter_scene_rapier: ^0.5.3
   vector_math: ^2.4.4
+  shared_preferences: ^2.5.6
 
 dev_dependencies:
   flutter_test:
@@ -76,6 +77,15 @@ flutter:
       platforms:
         - web
   uses-material-design: true
+
+  # Interface typefaces (SIL Open Font License, texts in assets/fonts).
+  fonts:
+    - family: Titan One
+      fonts:
+        - asset: assets/fonts/TitanOne-Regular.ttf
+    - family: Fredoka
+      fonts:
+        - asset: assets/fonts/Fredoka-Variable.ttf
 
   # To add assets to your application, add an assets section, like this:
   # assets:
