@@ -24,6 +24,8 @@ enum Glyph {
   home,
   soundOn,
   soundOff,
+  fullscreen,
+  fullscreenExit,
   drag,
   check,
 }
@@ -120,6 +122,10 @@ class GlyphPainter extends CustomPainter {
         _speaker(canvas, on: true);
       case Glyph.soundOff:
         _speaker(canvas, on: false);
+      case Glyph.fullscreen:
+        _corners(canvas, outward: true);
+      case Glyph.fullscreenExit:
+        _corners(canvas, outward: false);
       case Glyph.drag:
         _stamp(
           canvas,
@@ -434,6 +440,25 @@ class GlyphPainter extends CustomPainter {
     _line(canvas, extra, 22, _ink);
     _blob(canvas, body, Paint()..color = fill, outline: 8, round: 5);
     _line(canvas, extra, 7, on ? fill : UiColors.tomato);
+  }
+
+  /// Four corner brackets: at the corners of the board for "go fullscreen",
+  /// turned to point at its middle for "leave fullscreen".
+  void _corners(Canvas canvas, {required bool outward}) {
+    final path = Path();
+    for (final sx in const [-1.0, 1.0]) {
+      for (final sy in const [-1.0, 1.0]) {
+        // The elbow of the bracket and the ends of its two arms.
+        final elbow = outward ? 30.0 : 14.0;
+        final arm = outward ? 10.0 : 34.0;
+        path
+          ..moveTo(50 + sx * elbow, 50 + sy * arm)
+          ..lineTo(50 + sx * elbow, 50 + sy * elbow)
+          ..lineTo(50 + sx * arm, 50 + sy * elbow);
+      }
+    }
+    _line(canvas, path, 23, _ink);
+    _line(canvas, path, 9, color ?? UiColors.white);
   }
 
   @override

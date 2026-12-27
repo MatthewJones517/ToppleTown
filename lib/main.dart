@@ -203,6 +203,7 @@ Widget buildGameRoot(GameController game, GameAudio audio, DevArgs args) {
   return ui.SlingshotApp(
     controller: game,
     audio: audio,
+    windowMode: ui.WindowMode.forPlatform(),
     // Scripted capture runs must not read or write the player's saved bests.
     progress:
         args.captureDir != null && !args.extra.contains('--real-progress')

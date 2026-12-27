@@ -100,6 +100,7 @@ Future<void> pumpGame(
   GameAudio audio = const SilentAudio(),
   Size size = const Size(1600, 900),
   ValueChanged<bool>? onMutedChanged,
+  WindowMode windowMode = const NoWindowMode(),
 }) async {
   setWindow(tester, size);
   await tester.pumpWidget(
@@ -108,6 +109,7 @@ Future<void> pumpGame(
       progress: progress,
       audio: audio,
       onMutedChanged: onMutedChanged,
+      windowMode: windowMode,
     ),
   );
 }

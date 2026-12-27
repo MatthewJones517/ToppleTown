@@ -16,6 +16,8 @@ class MainMenu extends StatelessWidget {
     required this.onPlay,
     required this.muted,
     required this.onToggleMute,
+    this.fullscreen,
+    this.onToggleFullscreen,
     required this.starsEarned,
     required this.starsPossible,
   });
@@ -23,6 +25,11 @@ class MainMenu extends StatelessWidget {
   final VoidCallback onPlay;
   final ValueListenable<bool> muted;
   final VoidCallback onToggleMute;
+
+  /// Whether the window is fullscreen; null where it cannot be switched,
+  /// and then there is no button for it.
+  final ValueListenable<bool>? fullscreen;
+  final VoidCallback? onToggleFullscreen;
   final int starsEarned;
   final int starsPossible;
 
@@ -120,18 +127,45 @@ class MainMenu extends StatelessWidget {
           Positioned(
             top: 20,
             right: 20,
-            child: ValueListenableBuilder<bool>(
-              valueListenable: muted,
-              builder: (context, isMuted, _) {
-                return ChunkyButton(
-                  key: UiKeys.muteButton,
-                  onPressed: onToggleMute,
-                  glyph: isMuted ? Glyph.soundOff : Glyph.soundOn,
-                  tone: isMuted ? Tone.stone : Tone.sky,
-                  height: 58,
-                  semanticLabel: isMuted ? 'Turn sound on' : 'Turn sound off',
-                );
-              },
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (fullscreen != null) ...[
+                  ValueListenableBuilder<bool>(
+                    valueListenable: fullscreen!,
+                    builder: (context, isFullscreen, _) {
+                      return ChunkyButton(
+                        key: UiKeys.fullscreenButton,
+                        onPressed: onToggleFullscreen,
+                        glyph: isFullscreen
+                            ? Glyph.fullscreenExit
+                            : Glyph.fullscreen,
+                        tone: Tone.sky,
+                        height: 58,
+                        semanticLabel: isFullscreen
+                            ? 'Leave fullscreen'
+                            : 'Go fullscreen',
+                      );
+                    },
+                  ),
+                  const SizedBox(width: 12),
+                ],
+                ValueListenableBuilder<bool>(
+                  valueListenable: muted,
+                  builder: (context, isMuted, _) {
+                    return ChunkyButton(
+                      key: UiKeys.muteButton,
+                      onPressed: onToggleMute,
+                      glyph: isMuted ? Glyph.soundOff : Glyph.soundOn,
+                      tone: isMuted ? Tone.stone : Tone.sky,
+                      height: 58,
+                      semanticLabel: isMuted
+                          ? 'Turn sound on'
+                          : 'Turn sound off',
+                    );
+                  },
+                ),
+              ],
             ),
           ),
           if (starsEarned > 0)

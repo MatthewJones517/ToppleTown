@@ -3,6 +3,7 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -18,10 +19,12 @@ import 'screens/results_screen.dart';
 import 'sounds.dart';
 import 'theme.dart';
 import 'widgets/safe_set_state.dart';
+import 'window_mode.dart';
 
 export 'progress.dart';
 export 'sounds.dart' show MuteGate;
 export 'theme.dart' show kGameTitle;
+export 'window_mode.dart';
 
 /// Root widget. Shows the game's 3D view full-screen and layers menus, the
 /// HUD and results over it according to the game's phase.
@@ -32,6 +35,7 @@ class SlingshotApp extends StatelessWidget {
     this.audio = const SilentAudio(),
     this.progress,
     this.onMutedChanged,
+    this.windowMode = const NoWindowMode(),
     this.resultsDelay = const Duration(milliseconds: 1000),
   });
 
@@ -50,6 +54,10 @@ class SlingshotApp extends StatelessWidget {
   /// a saved preference says muted.
   final ValueChanged<bool>? onMutedChanged;
 
+  /// Switches fullscreen. The default cannot, and the interface then has
+  /// no fullscreen button; pass [WindowMode.forPlatform] in the real app.
+  final WindowMode windowMode;
+
   /// How long the finished scene stays in view before results cover it.
   final Duration resultsDelay;
 
@@ -65,6 +73,7 @@ class SlingshotApp extends StatelessWidget {
         audio: audio,
         progress: progress,
         onMutedChanged: onMutedChanged,
+        windowMode: windowMode,
         resultsDelay: resultsDelay,
       ),
     );
@@ -80,6 +89,7 @@ class GameShell extends StatefulWidget {
     this.audio = const SilentAudio(),
     this.progress,
     this.onMutedChanged,
+    this.windowMode = const NoWindowMode(),
     this.resultsDelay = const Duration(milliseconds: 1000),
   });
 
@@ -87,6 +97,7 @@ class GameShell extends StatefulWidget {
   final GameAudio audio;
   final ProgressStore? progress;
   final ValueChanged<bool>? onMutedChanged;
+  final WindowMode windowMode;
   final Duration resultsDelay;
 
   @override
@@ -134,6 +145,12 @@ class _GameShellState extends State<GameShell> with SafeSetState {
     _game.hud.addListener(_onHud);
     HardwareKeyboard.instance.addHandler(_onKey);
     if (_isOver(_phase)) _enterOver(s);
+    if (_progress.fullscreen) {
+      // After the first frame, so the window exists and is on its monitor.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _followSavedWindow();
+      });
+    }
   }
 
   @override
@@ -202,13 +219,37 @@ class _GameShellState extends State<GameShell> with SafeSetState {
   /// finishes loading.
   void _onProgress() {
     if (_progress.muted != _muted.value) _applyMuted(_progress.muted);
+    _followSavedWindow();
   }
+
+  /// Every change of the window goes through [_setFullscreen], which saves
+  /// it, so the two only differ when a saved choice has just been loaded.
+  void _followSavedWindow() {
+    final window = widget.windowMode;
+    if (window.supported && _progress.fullscreen != window.fullscreen.value) {
+      window.setFullscreen(_progress.fullscreen);
+    }
+  }
+
+  void _setFullscreen(bool value) {
+    final window = widget.windowMode;
+    if (!window.supported) return;
+    window.setFullscreen(value);
+    _progress.fullscreen = value;
+  }
+
+  void _toggleFullscreen() =>
+      _setFullscreen(!widget.windowMode.fullscreen.value);
 
   void _applyMuted(bool value) {
     _muted.value = value;
     if (_progress.muted != value) _progress.muted = value;
     widget.onMutedChanged?.call(value);
   }
+
+  /// Null where the window cannot be switched: no button is shown.
+  ValueListenable<bool>? get _fullscreenForButtons =>
+      widget.windowMode.supported ? widget.windowMode.fullscreen : null;
 
   void _toggleMute() {
     final next = !_muted.value;
@@ -278,10 +319,17 @@ class _GameShellState extends State<GameShell> with SafeSetState {
   }
 
   bool _onKey(KeyEvent event) {
-    if (event is! KeyDownEvent ||
-        event.logicalKey != LogicalKeyboardKey.escape) {
-      return false;
+    if (event is! KeyDownEvent) return false;
+    final key = event.logicalKey;
+    // F11 or Alt+Enter, as in most games on a desktop.
+    if (widget.windowMode.supported &&
+        (key == LogicalKeyboardKey.f11 ||
+            (key == LogicalKeyboardKey.enter &&
+                HardwareKeyboard.instance.isAltPressed))) {
+      _toggleFullscreen();
+      return true;
     }
+    if (key != LogicalKeyboardKey.escape) return false;
     if (_isPlay(_phase) && _phase != GamePhase.intro) {
       _game.setPaused(!_paused);
       return true;
@@ -348,6 +396,8 @@ class _GameShellState extends State<GameShell> with SafeSetState {
               onPlay: () => setState(() => _pickingLevel = true),
               muted: _muted,
               onToggleMute: _toggleMute,
+              fullscreen: _fullscreenForButtons,
+              onToggleFullscreen: _toggleFullscreen,
               starsEarned: earned,
               starsPossible: possible,
             );
@@ -449,6 +499,8 @@ class _GameShellState extends State<GameShell> with SafeSetState {
                               onMenu: _menu,
                               muted: _muted,
                               onToggleMute: _toggleMute,
+                              fullscreen: _fullscreenForButtons,
+                              onToggleFullscreen: _toggleFullscreen,
                             )
                           : const SizedBox.shrink(),
                     ),

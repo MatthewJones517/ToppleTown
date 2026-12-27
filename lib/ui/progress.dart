@@ -72,6 +72,10 @@ abstract interface class ProgressStore implements Listenable {
   bool get muted;
   set muted(bool value);
 
+  /// Whether the player chose to play fullscreen.
+  bool get fullscreen;
+  set fullscreen(bool value);
+
   /// Forgets everything.
   void reset();
 }
@@ -83,6 +87,7 @@ class MemoryProgressStore extends ChangeNotifier implements ProgressStore {
 
   final Map<String, LevelProgress> _levels;
   bool _muted = false;
+  bool _fullscreen = false;
 
   @override
   LevelProgress progressFor(String levelId) =>
@@ -119,9 +124,20 @@ class MemoryProgressStore extends ChangeNotifier implements ProgressStore {
   }
 
   @override
+  bool get fullscreen => _fullscreen;
+
+  @override
+  set fullscreen(bool value) {
+    if (_fullscreen == value) return;
+    _fullscreen = value;
+    changed();
+  }
+
+  @override
   void reset() {
     _levels.clear();
     _muted = false;
+    _fullscreen = false;
     changed();
   }
 
@@ -133,6 +149,7 @@ class MemoryProgressStore extends ChangeNotifier implements ProgressStore {
   @protected
   Map<String, Object> snapshot() => {
     'muted': _muted,
+    'fullscreen': _fullscreen,
     'levels': {for (final e in _levels.entries) e.key: e.value.toJson()},
   };
 
@@ -159,6 +176,7 @@ class MemoryProgressStore extends ChangeNotifier implements ProgressStore {
       }
     }
     if (json['muted'] == true) _muted = true;
+    if (json['fullscreen'] == true) _fullscreen = true;
   }
 }
 

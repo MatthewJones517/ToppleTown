@@ -11,6 +11,7 @@ abstract final class UiKeys {
 
   static const Key playButton = ValueKey('ui.menu.play');
   static const Key muteButton = ValueKey('ui.menu.mute');
+  static const Key fullscreenButton = ValueKey('ui.menu.fullscreen');
   static const Key levelsBack = ValueKey('ui.levels.back');
   static Key levelCard(int index) => ValueKey('ui.levels.card.$index');
 
@@ -29,6 +30,7 @@ abstract final class UiKeys {
   static const Key pauseResume = ValueKey('ui.pause.resume');
   static const Key pauseRestart = ValueKey('ui.pause.restart');
   static const Key pauseMenu = ValueKey('ui.pause.menu');
+  static const Key pauseFullscreen = ValueKey('ui.pause.fullscreen');
 
   static const Key resultsNext = ValueKey('ui.results.next');
   static const Key resultsRetry = ValueKey('ui.results.retry');

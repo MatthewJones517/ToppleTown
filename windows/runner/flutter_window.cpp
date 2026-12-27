@@ -2,6 +2,8 @@
 
 #include <optional>
 
+#include <flutter/standard_method_codec.h>
+
 #include "flutter/generated_plugin_registrant.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -27,6 +29,29 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
+  window_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "topple_town/window",
+          &flutter::StandardMethodCodec::GetInstance());
+  window_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        if (call.method_name() == "setFullscreen") {
+          const bool* fullscreen = std::get_if<bool>(call.arguments());
+          if (!fullscreen) {
+            result->Error("bad-arguments", "setFullscreen takes a bool");
+            return;
+          }
+          SetFullscreen(*fullscreen);
+          result->Success(flutter::EncodableValue(fullscreen_));
+        } else if (call.method_name() == "isFullscreen") {
+          result->Success(flutter::EncodableValue(fullscreen_));
+        } else {
+          result->NotImplemented();
+        }
+      });
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
   });
@@ -39,7 +64,39 @@ bool FlutterWindow::OnCreate() {
   return true;
 }
 
+void FlutterWindow::SetFullscreen(bool fullscreen) {
+  HWND window = GetHandle();
+  if (!window || fullscreen == fullscreen_) {
+    return;
+  }
+  if (fullscreen) {
+    MONITORINFO monitor = {sizeof(MONITORINFO)};
+    windowed_placement_.length = sizeof(WINDOWPLACEMENT);
+    if (!::GetWindowPlacement(window, &windowed_placement_) ||
+        !::GetMonitorInfo(
+            ::MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor)) {
+      return;
+    }
+    windowed_style_ = ::GetWindowLongPtr(window, GWL_STYLE);
+    ::SetWindowLongPtr(window, GWL_STYLE,
+                       (windowed_style_ & ~WS_OVERLAPPEDWINDOW) | WS_POPUP);
+    ::SetWindowPos(window, HWND_TOP, monitor.rcMonitor.left,
+                   monitor.rcMonitor.top,
+                   monitor.rcMonitor.right - monitor.rcMonitor.left,
+                   monitor.rcMonitor.bottom - monitor.rcMonitor.top,
+                   SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+  } else {
+    ::SetWindowLongPtr(window, GWL_STYLE, windowed_style_);
+    ::SetWindowPlacement(window, &windowed_placement_);
+    ::SetWindowPos(window, nullptr, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                       SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+  }
+  fullscreen_ = fullscreen;
+}
+
 void FlutterWindow::OnDestroy() {
+  window_channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

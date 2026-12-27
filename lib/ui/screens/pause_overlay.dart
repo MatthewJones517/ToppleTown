@@ -18,6 +18,8 @@ class PauseOverlay extends StatelessWidget {
     required this.onMenu,
     required this.muted,
     required this.onToggleMute,
+    this.fullscreen,
+    this.onToggleFullscreen,
   });
 
   final String levelName;
@@ -27,8 +29,15 @@ class PauseOverlay extends StatelessWidget {
   final ValueListenable<bool> muted;
   final VoidCallback onToggleMute;
 
+  /// Whether the window is fullscreen; null where it cannot be switched,
+  /// and then there is no button for it.
+  final ValueListenable<bool>? fullscreen;
+  final VoidCallback? onToggleFullscreen;
+
   @override
   Widget build(BuildContext context) {
+    // The big buttons are as wide as the row of small ones under them.
+    final width = fullscreen == null ? 320.0 : 404.0;
     return Scrim(
       key: UiKeys.pause,
       opacity: 0.55,
@@ -67,7 +76,7 @@ class PauseOverlay extends StatelessWidget {
                           glyph: Glyph.play,
                           tone: Tone.grass,
                           height: 84,
-                          minWidth: 320,
+                          minWidth: width,
                         ),
                         const SizedBox(height: 14),
                         ChunkyButton(
@@ -77,7 +86,7 @@ class PauseOverlay extends StatelessWidget {
                           glyph: Glyph.restart,
                           tone: Tone.sun,
                           height: 68,
-                          minWidth: 320,
+                          minWidth: width,
                         ),
                         const SizedBox(height: 14),
                         Row(
@@ -106,6 +115,25 @@ class PauseOverlay extends StatelessWidget {
                                     : 'Turn sound off',
                               ),
                             ),
+                            if (fullscreen != null) ...[
+                              const SizedBox(width: 16),
+                              ValueListenableBuilder<bool>(
+                                valueListenable: fullscreen!,
+                                builder: (context, isFullscreen, _) =>
+                                    ChunkyButton(
+                                      key: UiKeys.pauseFullscreen,
+                                      onPressed: onToggleFullscreen,
+                                      glyph: isFullscreen
+                                          ? Glyph.fullscreenExit
+                                          : Glyph.fullscreen,
+                                      tone: Tone.sky,
+                                      height: 68,
+                                      semanticLabel: isFullscreen
+                                          ? 'Leave fullscreen'
+                                          : 'Go fullscreen',
+                                    ),
+                              ),
+                            ],
                           ],
                         ),
                       ],
