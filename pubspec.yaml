@@ -37,7 +37,11 @@ dependencies:
   cupertino_icons: ^1.0.8
   flutter_scene: ^0.25.1
   flutter_scene_rapier: ^0.5.3
+  # Imported directly for Vector3/Matrix4/Quaternion (flutter_scene's math types).
   vector_math: ^2.4.4
+  # Imported by hook/build.dart (the flutter_scene asset build hook).
+  hooks: ^2.0.0
+  flutter_scene_soloud: ^0.3.0
 
 dev_dependencies:
   flutter_test:
@@ -60,6 +64,7 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   assets:
+    - assets/audio/
     - flutter_scene_generated/
     - path: flutter_scene_generated/metal_ios/
       platforms:

@@ -1,0 +1,109 @@
+/// Runtime developer arguments, parsed from the command line passed to main().
+///
+/// The Windows runner forwards everything after the exe name, so the same
+/// built exe can be re-run with different arguments without a rebuild:
+///
+///   slingshot.exe --scenario=perf150 --capture-dir=C:/tmp/cap --capture-at=1,3
+///
+/// Recognised arguments (all optional, unknown ones are kept in [extra]):
+///   --scenario=NAME          free-form; code reads DevArgs.current.scenario
+///   --capture-dir=ABS_DIR    where capture PNGs (and by default the log) go
+///   --capture-at=1.0,2.5     seconds after CaptureHarness.markSceneReady();
+///                            ':' also separates (--capture-at=1.0:2.5)
+///   --exit-after-capture     quit once the last scheduled capture is written
+///   --log-file=ABS_PATH      mirror print/debugPrint and errors to this file
+///                            (defaults to CAPTURE_DIR/app.log when capturing)
+///   --log-fps                print one frame-timing line per second
+///   --time-scale=X           simulation speed multiplier (1 = real time)
+class DevArgs {
+  const DevArgs({
+    this.scenario = '',
+    this.captureDir,
+    this.captureAt = const [],
+    this.exitAfterCapture = false,
+    this.logFile,
+    this.logFps = false,
+    this.timeScale = 1.0,
+    this.extra = const [],
+  });
+
+  /// The arguments of the running app. Set once by main().
+  static DevArgs current = const DevArgs();
+
+  final String scenario;
+  final String? captureDir;
+  final List<double> captureAt;
+  final bool exitAfterCapture;
+  final String? logFile;
+  final bool logFps;
+  final double timeScale;
+
+  /// Arguments this parser did not recognise, in order.
+  final List<String> extra;
+
+  bool get wantsCapture => captureDir != null && captureAt.isNotEmpty;
+
+  static DevArgs parse(List<String> args) {
+    var scenario = '';
+    String? captureDir;
+    var captureAt = <double>[];
+    var exitAfterCapture = false;
+    String? logFile;
+    var logFps = false;
+    var timeScale = 1.0;
+    final extra = <String>[];
+    var inCaptureTimes = false;
+
+    for (final arg in args) {
+      // `flutter run -a --capture-at=1,2.5` splits its value at the commas,
+      // so the later times arrive as bare numbers. Take them back.
+      final bareNumber = double.tryParse(arg);
+      if (inCaptureTimes && bareNumber != null) {
+        captureAt.add(bareNumber);
+        continue;
+      }
+      inCaptureTimes = false;
+
+      final eq = arg.indexOf('=');
+      final key = eq < 0 ? arg : arg.substring(0, eq);
+      final value = eq < 0 ? '' : arg.substring(eq + 1);
+      switch (key) {
+        case '--scenario':
+          scenario = value;
+        case '--capture-dir':
+          captureDir = value;
+        case '--capture-at':
+          captureAt = [
+            for (final part in value.split(RegExp('[,:]')))
+              ?double.tryParse(part.trim()),
+          ];
+          inCaptureTimes = true;
+        case '--exit-after-capture':
+          exitAfterCapture = true;
+        case '--log-file':
+          logFile = value;
+        case '--log-fps':
+          logFps = true;
+        case '--time-scale':
+          timeScale = double.tryParse(value) ?? 1.0;
+        default:
+          extra.add(arg);
+      }
+    }
+
+    captureAt.sort();
+    if (logFile == null && captureDir != null) {
+      logFile = '$captureDir/app.log';
+    }
+    return DevArgs(
+      scenario: scenario,
+      captureDir: captureDir,
+      captureAt: captureAt,
+      exitAfterCapture: exitAfterCapture,
+      logFile: logFile,
+      logFps: logFps,
+      timeScale: timeScale,
+      extra: extra,
+    );
+  }
+}

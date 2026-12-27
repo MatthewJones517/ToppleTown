@@ -45,6 +45,7 @@ app.*.map.json
 /android/app/release
 
 # Agent/tool scratch output
+/.claude/worktrees/
 /tools/blender/out/
 /tools/audio/out/
 /captures/

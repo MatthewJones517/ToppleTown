@@ -24,10 +24,17 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
+  // flutter_scene renders through Flutter GPU, which is off by default on
+  // Windows. Without this the app throws at Scene() construction.
+  project.set_enable_flutter_gpu(true);
+  // Prefer the discrete GPU on hybrid-graphics laptops.
+  project.set_gpu_preference(flutter::GpuPreference::HighPerformancePreference);
+
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
-  Win32Window::Size size(1280, 720);
-  if (!window.Create(L"slingshot", origin, size)) {
+  // Client-area size in logical pixels (Win32Window::Create adds the frame).
+  Win32Window::Size size(1600, 900);
+  if (!window.Create(L"Slingshot", origin, size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);
