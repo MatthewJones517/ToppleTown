@@ -15,8 +15,11 @@ import 'package:flutter_scene/scene.dart';
 import 'package:flutter_scene_rapier/flutter_scene_rapier.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
+import '../dev/dev_args.dart';
 import 'camera_director.dart';
+import 'camera_fixtures.dart';
 import 'contract/audio.dart';
+import 'contract/catalog.dart';
 import 'contract/hud.dart';
 import 'contract/level_spec.dart';
 import 'contract/visuals.dart';
@@ -37,7 +40,7 @@ class SlingshotGame implements GameController {
     this.keyboardShortcuts = true,
   }) : visuals = visuals ?? PlaceholderVisuals(),
        audio = audio ?? const SilentAudio(),
-       levelSpecs = List.unmodifiable(levels ?? Levels.all()) {
+       levelSpecs = List.unmodifiable(_withFixture(levels ?? Levels.all())) {
     assert(levelSpecs.isNotEmpty, 'SlingshotGame needs at least one level');
     _levelInfos = [
       for (var i = 0; i < levelSpecs.length; i++)
@@ -59,6 +62,16 @@ class SlingshotGame implements GameController {
   final GameVisuals visuals;
   final GameAudio audio;
   final List<LevelSpec> levelSpecs;
+
+  /// A dev scenario may name one of the camera fixture levels; it is then
+  /// added after the real ones. Players never get there.
+  static List<LevelSpec> _withFixture(List<LevelSpec> levels) {
+    final fixture = CameraFixtures.forScenario(DevArgs.current.scenario);
+    if (fixture == null || levels.any((level) => level.id == fixture.id)) {
+      return levels;
+    }
+    return [...levels, fixture];
+  }
 
   /// R restarts, Escape toggles pause, W/S or Up/Down (and the mouse wheel)
   /// raise and lower the sling. Set false if the UI handles keys itself.
@@ -89,6 +102,9 @@ class SlingshotGame implements GameController {
   final ValueNotifier<bool> _sceneReady = ValueNotifier(false);
 
   late final Node _cameraNode;
+  final PerspectiveProjection _lens = PerspectiveProjection(
+    fovRadiansY: Tuning.cameraFovDeg * math.pi / 180,
+  );
   late final SlingshotVisual _slingshot;
   late final TrajectoryVisual _trajectory;
   final vm.Vector3 _rest = Sling.defaultRest;
@@ -114,6 +130,10 @@ class SlingshotGame implements GameController {
   double _pitch = Tuning.defaultPitchDeg;
   double _publishedPull = 0;
   bool _trajectoryShown = false;
+
+  /// Seconds left of the arc shown after the elevation was changed with no
+  /// pull in progress, so the wheel and the keys visibly do something.
+  double _pitchHint = 0;
   final List<vm.Vector3> _preview = List.generate(
     Tuning.previewPoints,
     (_) => vm.Vector3.zero(),
@@ -122,6 +142,16 @@ class SlingshotGame implements GameController {
   double _timeScale = 1;
   double _slowMoLeft = 0;
   double _whoosh = 0;
+
+  // What the camera needs to frame the action: where every block and
+  // villager stood when the rock left, and where the rock first hit.
+  Float32List _blockStart = Float32List(0);
+  Float32List _villagerStart = Float32List(0);
+  final vm.Vector3 _impact = vm.Vector3.zero();
+  bool _hasImpact = false;
+  final vm.Vector3 _actionMin = vm.Vector3.zero();
+  final vm.Vector3 _actionMax = vm.Vector3.zero();
+  final vm.Vector3 _spot = vm.Vector3.zero();
 
   // ----------------------------------------------------- GameController
 
@@ -144,7 +174,7 @@ class SlingshotGame implements GameController {
       _pendingStart = index;
       return;
     }
-    _beginLevel(index.clamp(0, levelSpecs.length - 1), Tuning.introSeconds);
+    _beginLevel(index.clamp(0, levelSpecs.length - 1), retry: false);
   }
 
   @override
@@ -152,8 +182,8 @@ class SlingshotGame implements GameController {
     if (_disposed || _phase == GamePhase.loading || _phase == GamePhase.menu) {
       return;
     }
-    // A retry gets a shorter fly-over.
-    _beginLevel(_levelIndex, Tuning.introSeconds * 0.55);
+    // A retry skips the establishing shot.
+    _beginLevel(_levelIndex, retry: true);
   }
 
   @override
@@ -166,7 +196,12 @@ class SlingshotGame implements GameController {
     // A fresh copy of the level makes a tidy backdrop.
     sim.loadLevel(levelSpecs[_levelIndex], index: _levelIndex);
     _slingshot.reset();
-    director.setMode(CameraMode.menu);
+    director
+      ..clearAction()
+      ..spotlight = null
+      ..pouch = null
+      ..rock = null
+      ..setMode(CameraMode.menu);
     _setPhase(GamePhase.menu);
   }
 
@@ -244,10 +279,15 @@ class SlingshotGame implements GameController {
     }
     final shot = aim;
     final pouch = Sling.pouchPosition(_rest, shot);
+    final velocity = Sling.velocity(shot);
     final rockNode = sim.rock?.node;
     _pulling = false;
     _pointer = null;
-    if (!sim.fire(pouch, Sling.velocity(shot), power: shot.power)) {
+    _snapshotLevel();
+    director
+      ..pouch = null
+      ..expectAction(_predictImpact(pouch, velocity));
+    if (!sim.fire(pouch, velocity, power: shot.power)) {
       _cancelPull();
       return false;
     }
@@ -285,12 +325,7 @@ class SlingshotGame implements GameController {
 
       _cameraNode = Node(name: 'game_camera')
         ..addComponent(
-          CameraComponent(
-            projection: PerspectiveProjection(
-              fovRadiansY: Tuning.cameraFovDeg * math.pi / 180,
-            ),
-            activateOnMount: true,
-          ),
+          CameraComponent(projection: _lens, activateOnMount: true),
         );
       scene.add(_cameraNode);
 
@@ -332,7 +367,7 @@ class SlingshotGame implements GameController {
       final spec = levelSpecs[0];
       sim.loadLevel(spec, index: 0);
       director
-        ..setLevel(spec.focus, spec.focusRadius)
+        ..setLevel(spec)
         ..setMode(CameraMode.menu, snap: true)
         ..update(0);
       _applyCamera(0);
@@ -363,7 +398,7 @@ class SlingshotGame implements GameController {
 
   bool get _inLevel => _phase != GamePhase.loading && _phase != GamePhase.menu;
 
-  void _beginLevel(int index, double introSeconds) {
+  void _beginLevel(int index, {required bool retry}) {
     _cancelPull();
     _levelIndex = index;
     _paused = false;
@@ -372,12 +407,16 @@ class SlingshotGame implements GameController {
     final spec = levelSpecs[index];
     sim.loadLevel(spec, index: index);
     _slingshot.reset();
+    _hasImpact = false;
     director
-      ..setLevel(spec.focus, spec.focusRadius)
-      ..introSeconds = introSeconds
+      ..setLevel(spec)
+      ..introSeconds = retry ? Tuning.introRetrySeconds : Tuning.introSeconds
+      ..introShowcase = !retry
       ..aimYawDeg = 0
       ..pull = 0
+      ..pouch = null
       ..rock = null
+      ..spotlight = null
       ..setMode(CameraMode.menu)
       ..setMode(CameraMode.intro);
     _setPhase(GamePhase.intro);
@@ -462,10 +501,15 @@ class SlingshotGame implements GameController {
     sim.loadRock(_rest);
     _slingshot.reset();
     _hideTrajectory();
+    _pitchHint = 0;
+    _hasImpact = false;
     director
       ..aimYawDeg = 0
       ..pull = 0
+      ..pouch = null
       ..rock = null
+      ..spotlight = null
+      ..clearAction()
       ..setMode(CameraMode.aim);
     _setPhase(GamePhase.aiming);
   }
@@ -486,6 +530,11 @@ class SlingshotGame implements GameController {
     _yawTarget = 0;
     _power = 0;
     _yaw = 0;
+    _pitchHint = 0;
+    director
+      ..aimYawDeg = 0
+      ..pull = 0
+      ..pouch = null;
     if (!_sceneReady.value) return;
     _hideTrajectory();
     if (wasPulling) {
@@ -504,7 +553,10 @@ class SlingshotGame implements GameController {
   void _updateAim(double dt) {
     final k = 1 - math.exp(-16 * dt);
     _pitch += (_pitchTarget - _pitch) * k;
-    if (!_pulling) return;
+    if (!_pulling) {
+      _updatePitchHint(dt);
+      return;
+    }
     if (!canAim) {
       _cancelPull();
       return;
@@ -529,8 +581,185 @@ class SlingshotGame implements GameController {
     }
     director
       ..aimYawDeg = _yaw
-      ..pull = _power;
+      ..pull = _power
+      ..pouch = pouch;
     if ((_power - _publishedPull).abs() > 0.004) _publish();
+  }
+
+  /// Raises or lowers the sling by [degrees].
+  void _tilt(double degrees) {
+    setAim(pitchDeg: _pitchTarget + degrees);
+    if (!_pulling) _pitchHint = Tuning.pitchHintSeconds;
+  }
+
+  /// With no pull in progress a change of elevation would be invisible, so
+  /// the arc of a middling shot is shown for a moment.
+  void _updatePitchHint(double dt) {
+    if (_pitchHint <= 0) return;
+    _pitchHint -= dt;
+    if (_pitchHint <= 0 || !canAim) {
+      _pitchHint = 0;
+      _hideTrajectory();
+      return;
+    }
+    Sling.trajectory(
+      _rest,
+      Sling.velocity(SlingAim(pitchDeg: _pitch, power: Tuning.pitchHintPower)),
+      Tuning.previewSeconds / (Tuning.previewPoints - 1),
+      _preview,
+    );
+    _trajectory.show(_preview);
+    _trajectoryShown = true;
+  }
+
+  // ------------------------------------------------- what the camera frames
+
+  /// Remembers where everything stands as the rock leaves.
+  void _snapshotLevel() {
+    final blocks = sim.blocks;
+    if (_blockStart.length != blocks.length * 3) {
+      _blockStart = Float32List(blocks.length * 3);
+    }
+    for (var i = 0; i < blocks.length; i++) {
+      final m = blocks[i].node.localTransform.storage;
+      _blockStart[i * 3] = m[12];
+      _blockStart[i * 3 + 1] = m[13];
+      _blockStart[i * 3 + 2] = m[14];
+    }
+    final villagers = sim.villagers;
+    if (_villagerStart.length != villagers.length * 3) {
+      _villagerStart = Float32List(villagers.length * 3);
+    }
+    for (var i = 0; i < villagers.length; i++) {
+      final m = villagers[i].node.localTransform.storage;
+      _villagerStart[i * 3] = m[12];
+      _villagerStart[i * 3 + 1] = m[13];
+      _villagerStart[i * 3 + 2] = m[14];
+    }
+    _hasImpact = false;
+  }
+
+  /// Where a rock leaving [from] with [velocity] first meets the level (the
+  /// box around it as built) or the ground.
+  vm.Vector3 _predictImpact(vm.Vector3 from, vm.Vector3 velocity) {
+    const pad = 0.4;
+    const step = 0.04;
+    final min = director.contentMin;
+    final max = director.contentMax;
+    final at = vm.Vector3.copy(from);
+    for (var t = step; t < 5; t += step) {
+      at.setValues(
+        from.x + velocity.x * t,
+        from.y + velocity.y * t - 0.5 * Tuning.gravity * t * t,
+        from.z + velocity.z * t,
+      );
+      if (at.y <= rockRadius) break;
+      if (at.x > min.x - pad &&
+          at.x < max.x + pad &&
+          at.y < max.y + pad &&
+          at.z > min.z - pad &&
+          at.z < max.z + pad) {
+        break;
+      }
+    }
+    return at;
+  }
+
+  void _addToAction(double x, double y, double z, double pad, bool first) {
+    if (first) {
+      _actionMin.setValues(x - pad, math.max(0, y - pad), z - pad);
+      _actionMax.setValues(x + pad, y + pad, z + pad);
+      return;
+    }
+    if (x - pad < _actionMin.x) _actionMin.x = x - pad;
+    if (y - pad < _actionMin.y) _actionMin.y = math.max(0, y - pad);
+    if (z - pad < _actionMin.z) _actionMin.z = z - pad;
+    if (x + pad > _actionMax.x) _actionMax.x = x + pad;
+    if (y + pad > _actionMax.y) _actionMax.y = y + pad;
+    if (z + pad > _actionMax.z) _actionMax.z = z + pad;
+  }
+
+  /// Tells the camera what the shot has set in motion: everything that has
+  /// left its place since the rock was fired, and the spot the rock hit.
+  /// Uses the drawn transforms, which cost nothing to read.
+  void _updateAction() {
+    const moved = Tuning.actionMoveDistance * Tuning.actionMoveDistance;
+    var any = false;
+    final blocks = sim.blocks;
+    if (_blockStart.length == blocks.length * 3) {
+      for (var i = 0; i < blocks.length; i++) {
+        final block = blocks[i];
+        if (!block.alive) continue;
+        final m = block.node.localTransform.storage;
+        final dx = m[12] - _blockStart[i * 3];
+        final dy = m[13] - _blockStart[i * 3 + 1];
+        final dz = m[14] - _blockStart[i * 3 + 2];
+        if (dx * dx + dy * dy + dz * dz < moved) continue;
+        if (!director.inArena(m[12], m[13], m[14])) continue;
+        _addToAction(m[12], m[13], m[14], 0.7, !any);
+        any = true;
+      }
+    }
+    final villagers = sim.villagers;
+    if (_villagerStart.length == villagers.length * 3) {
+      for (var i = 0; i < villagers.length; i++) {
+        final villager = villagers[i];
+        if (villager.state == VillagerState.gone) continue;
+        final m = villager.node.localTransform.storage;
+        if (villager.isStanding) {
+          final dx = m[12] - _villagerStart[i * 3];
+          final dy = m[13] - _villagerStart[i * 3 + 1];
+          final dz = m[14] - _villagerStart[i * 3 + 2];
+          if (dx * dx + dy * dy + dz * dz < moved) continue;
+        }
+        if (!director.inArena(m[12], m[13], m[14])) continue;
+        _addToAction(m[12], m[13], m[14], 0.8, !any);
+        any = true;
+      }
+    }
+    if (_hasImpact && director.inArena(_impact.x, _impact.y, _impact.z)) {
+      _addToAction(_impact.x, _impact.y, _impact.z, 0.6, !any);
+      if (!any) {
+        // A miss: show where the rock landed against the whole level.
+        final min = director.contentMin;
+        final max = director.contentMax;
+        _addToAction(min.x, min.y, min.z, 0, false);
+        _addToAction(max.x, max.y, max.z, 0, false);
+      }
+      any = true;
+    }
+    if (any) {
+      director.setAction(_actionMin, _actionMax);
+    } else if (_phase == GamePhase.settling) {
+      // Nothing was touched at all.
+      director.clearAction();
+    }
+  }
+
+  /// During the slow-motion beat: the middle of whoever is going down.
+  void _updateSpotlight() {
+    if (_slowMoLeft <= 0 ||
+        (_phase != GamePhase.flying && _phase != GamePhase.settling)) {
+      director.spotlight = null;
+      return;
+    }
+    var count = 0;
+    _spot.setZero();
+    for (final villager in sim.villagers) {
+      if (villager.state != VillagerState.knockedOut) continue;
+      final m = villager.node.localTransform.storage;
+      _spot
+        ..x += m[12]
+        ..y += m[13]
+        ..z += m[14];
+      count++;
+    }
+    if (count == 0) {
+      director.spotlight = null;
+      return;
+    }
+    _spot.scale(1 / count);
+    director.spotlight = _spot;
   }
 
   void _pointerDown(PointerDownEvent event) {
@@ -569,7 +798,10 @@ class SlingshotGame implements GameController {
   void _pointerSignal(PointerSignalEvent event) {
     if (event is! PointerScrollEvent || !keyboardShortcuts) return;
     if (_phase != GamePhase.aiming || _paused) return;
-    setAim(pitchDeg: _pitchTarget - event.scrollDelta.dy * 0.02);
+    // One notch of a wheel is 100; a trackpad sends many small steps. A
+    // free-spinning wheel can send a burst in one event, which is capped.
+    final notches = (event.scrollDelta.dy / 100).clamp(-2.0, 2.0);
+    _tilt(-notches * Tuning.pitchPerWheelNotchDeg);
   }
 
   bool _onKey(KeyEvent event) {
@@ -584,12 +816,12 @@ class SlingshotGame implements GameController {
     }
     if (_phase == GamePhase.aiming && !_paused) {
       if (key == LogicalKeyboardKey.keyW || key == LogicalKeyboardKey.arrowUp) {
-        setAim(pitchDeg: _pitchTarget + 1.5);
+        _tilt(Tuning.pitchPerKeyDeg);
         return true;
       }
       if (key == LogicalKeyboardKey.keyS ||
           key == LogicalKeyboardKey.arrowDown) {
-        setAim(pitchDeg: _pitchTarget - 1.5);
+        _tilt(-Tuning.pitchPerKeyDeg);
         return true;
       }
     }
@@ -632,6 +864,10 @@ class SlingshotGame implements GameController {
     if (_phase == GamePhase.flying && rock != null && rock.flying) {
       director.rock = rock.node.globalTransform.getTranslation();
       if (rock.hasHit) {
+        if (!_hasImpact) {
+          _hasImpact = true;
+          _impact.setFrom(director.rock!);
+        }
         director.setMode(CameraMode.hold);
       } else {
         whoosh = (rock.body.linearVelocity.length / Tuning.launchSpeedMax)
@@ -649,6 +885,14 @@ class SlingshotGame implements GameController {
       );
     }
 
+    if (_phase == GamePhase.settling ||
+        (_phase == GamePhase.flying && _hasImpact)) {
+      _updateAction();
+    }
+    _updateSpotlight();
+    if (_viewSize.height > 0) {
+      director.aspect = _viewSize.width / _viewSize.height;
+    }
     director.update(dt);
     _applyCamera(dt);
     visuals.update(dt, eye: director.eye, target: director.target);
@@ -658,6 +902,7 @@ class SlingshotGame implements GameController {
   final vm.Vector3 _forward = vm.Vector3.zero();
 
   void _applyCamera(double dt) {
+    _lens.fovRadiansY = director.fovDeg * math.pi / 180;
     _cameraNode.lookAtFrom(director.eye, director.target);
     _cameraNode.localTransform =
         _cameraNode.localTransform * director.shakeTransform(dt);
@@ -671,23 +916,18 @@ class SlingshotGame implements GameController {
   /// Maps a world point to logical pixels in the view returned by
   /// [buildView], or null when it is behind the camera or off screen.
   Offset? projectToScreen(vm.Vector3 world) {
-    final eye = director.eye;
-    final forward = (director.target - eye)..normalize();
-    final right = forward.cross(vm.Vector3(0, 1, 0))..normalize();
-    final up = right.cross(forward);
-    final offset = world - eye;
-    final depth = offset.dot(forward);
-    if (depth < 0.1) return null;
-    final halfHeight = math.tan(Tuning.cameraFovDeg * math.pi / 360);
     final width = _viewSize.width;
     final height = _viewSize.height;
     if (width <= 0 || height <= 0) return null;
-    final halfWidth = halfHeight * width / height;
-    final x = (offset.dot(right) / depth / halfWidth * 0.5 + 0.5) * width;
-    final y = (0.5 - offset.dot(up) / depth / halfHeight * 0.5) * height;
-    if (x < 0 || y < 0 || x > width || y > height) return null;
-    return Offset(x, y);
+    if (!director.project(world, _screen)) return null;
+    if (_screen.x.abs() > 1 || _screen.y.abs() > 1) return null;
+    return Offset(
+      (_screen.x * 0.5 + 0.5) * width,
+      (0.5 - _screen.y * 0.5) * height,
+    );
   }
+
+  final vm.Vector2 _screen = vm.Vector2.zero();
 }
 
 /// Runs the rules once per fixed step, before the solver.
