@@ -113,8 +113,8 @@ LevelSpec keepOfTheVeryTallKing() {
     // turn needs seven; sloppy play needs nine (median of 200 games),
     // eleven at the 80th percentile.
     maxShots: 12,
-    threeStarShots: 5,
-    twoStarShots: 7,
+    threeStarShots: 6,
+    twoStarShots: 8,
     focus: vm.Vector3(0, 5.4, -26),
     focusRadius: 10,
   );

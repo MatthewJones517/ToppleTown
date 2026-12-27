@@ -168,6 +168,8 @@ class Scenario {
     final extra = switch (level) {
       'stress' => Levels.stress(),
       'tnt' || 'test_tnt' => Levels.testTnt(),
+      'meadow' || 'test_meadow' => Levels.testMeadow(),
+      'cliff' || 'test_cliff' => Levels.testCliff(),
       _ => null,
     };
     return extra == null ? base : [...base, extra];
