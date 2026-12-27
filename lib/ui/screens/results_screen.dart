@@ -207,7 +207,7 @@ class _ResultsScreenState extends State<ResultsScreen>
                   child: RepaintBoundary(
                     child: AnimatedBuilder(
                       animation: _c,
-                      builder: (context, _) => Transform.scale(
+                      builder: (context, _) => MovingScale.of(
                         scale:
                             0.5 +
                             0.5 * Curves.elasticOut.transform(_seg(0, 0.6)),

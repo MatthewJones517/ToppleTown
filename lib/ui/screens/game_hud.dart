@@ -920,7 +920,7 @@ class _IntroCardState extends State<_IntroCard> with TickerProviderStateMixin {
             opacity: ((1 - leave) * (_enter.value * 4)).clamp(0.0, 1.0),
             child: Transform.translate(
               offset: away,
-              child: Transform.scale(
+              child: MovingScale.of(
                 scale: (0.4 + 0.6 * enter) * (1 - 0.7 * leave),
                 child: Transform.rotate(
                   angle: -0.03,
@@ -1197,7 +1197,7 @@ class _RisingScoreState extends State<_RisingScore>
             offset: Offset(0, -rise),
             child: Transform.rotate(
               angle: widget.big ? -0.06 : 0.0,
-              child: Transform.scale(scale: 0.3 + 0.7 * pop, child: child),
+              child: MovingScale.of(scale: 0.3 + 0.7 * pop, child: child),
             ),
           ),
         );
