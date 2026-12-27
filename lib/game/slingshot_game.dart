@@ -16,6 +16,7 @@ import 'package:flutter_scene_rapier/flutter_scene_rapier.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
 import '../dev/dev_args.dart';
+import '../dev/frame_stats.dart';
 import 'camera_director.dart';
 import 'camera_fixtures.dart';
 import 'contract/audio.dart';
@@ -836,6 +837,8 @@ class SlingshotGame implements GameController {
       _firstFrame = false;
       onFirstFrame?.call();
     }
+    // With --frame-stats: what the simulation and the whole tick cost.
+    final watch = FrameStats.enabled ? (Stopwatch()..start()) : null;
     // A long hitch should not turn into a leap.
     final real = deltaSeconds > 0.1
         ? 0.1
@@ -852,6 +855,7 @@ class SlingshotGame implements GameController {
     // Stepping the scene ourselves makes the engine skip its own wall-clock
     // tick, which is what lets pause and slow motion work.
     scene.update(dt * _timeScale * devTimeScale);
+    final simMicros = watch?.elapsedMicroseconds ?? 0;
 
     if (_phase == GamePhase.intro &&
         director.introDone &&
@@ -897,6 +901,10 @@ class SlingshotGame implements GameController {
     _applyCamera(dt);
     visuals.update(dt, eye: director.eye, target: director.target);
     onFrame?.call(dt);
+    if (watch != null) {
+      FrameStats.cost('sim', simMicros);
+      FrameStats.cost('tick', watch.elapsedMicroseconds);
+    }
   }
 
   final vm.Vector3 _forward = vm.Vector3.zero();
