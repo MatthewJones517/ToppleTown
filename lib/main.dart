@@ -1,29 +1,161 @@
+// Entry point of Topple Town.
+//
+// Command line arguments are the dev arguments documented in
+// lib/dev/dev_args.dart (--capture-dir, --capture-at, --exit-after-capture,
+// --log-fps, --time-scale, ...) plus --scenario, which scripts the game:
+//
+//   --scenario=            (empty) or  --scenario=menu
+//       Boot to the menu phase and wait for the interface to start a level.
+//
+//   --scenario=level:L
+//       Start level L and leave it to a human. L is a level index (0 is the
+//       first), a level id (test_cliff, or just cliff), or one of the
+//       off-menu test levels: tnt, stress (a 150 block wall).
+//
+//   --scenario=play:L:SHOT:SHOT:...[:OPTION...]
+//       Start level L, wait for the aiming phase, then for each SHOT draw
+//       the sling the way a player would, hold, and let go; the next shot
+//       waits for the game to load the next rock. Stops early when the
+//       level is won or lost.
+//         SHOT    YAW/PITCH/POWER    degrees, degrees, 0 to 1. Yaw 0 is
+//                                    straight ahead, positive is to the
+//                                    right. An x takes the default (0, 20,
+//                                    0.6):  -4/x/0.7
+//                 @N  or  @N/PITCH   aim at villager N of the level (0 is
+//                                    the first in its spec); the pull is
+//                                    worked out so the rock lands on it.
+//         OPTION  pull=SECONDS       how long the draw takes (default 0.9)
+//                 hold=SECONDS       how long it is held (default 0.4)
+//                 then=menu|restart  what to do after the last shot
+//                 pause=T            at scenario time T pause the game for
+//                                    1.5 s, then resume
+//                 input=pointer      draw with synthetic pointer events (a
+//                                    press mid-window and a drag) instead of
+//                                    calling the game, to test real input
+//
+//   --scenario=demo            the same as play:0:0/14/0.6:11/14/0.6:-12/14/0.55
+//   --scenario=stress          the stress wall with two canned shots, for
+//                              --log-fps
+//   --scenario=stack | perf150 | probe
+//       The engine sandbox from before the game existed (lib/dev).
+//
+// Colons separate everything because `flutter run -a` splits arguments at
+// commas. With --capture-dir a play scenario also saves a frame at each key
+// moment of every shot, named shotN_1_pull, shotN_2_flight, shotN_3_impact,
+// shotN_4_collapse and shotN_5_rest (or shotN_5_result), next to any
+// --capture-at frames; with --exit-after-capture and no --capture-at it
+// quits when the scenario ends. Every step is logged as a "[scenario]"
+// line with its time, which is how to pick --capture-at times.
+//
+//   D=$PWD/captures/demo; mkdir -p $D
+//   build/windows/x64/runner/Debug/slingshot.exe --scenario=demo \
+//       --capture-dir=$D --exit-after-capture > $D/console.log 2>&1
+
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'dev/capture.dart';
+import 'dev/game_shell.dart';
 import 'dev/sandbox_scene.dart';
+import 'game/contract/audio.dart';
+import 'game/contract/hud.dart';
+import 'game/contract/visuals.dart';
+import 'game/levels.dart';
+import 'game/placeholder_visuals.dart';
+import 'game/scenario.dart';
+import 'game/slingshot_game.dart';
 
-/// Entry point. Command line arguments are the dev arguments documented in
-/// lib/dev/dev_args.dart (--scenario, --capture-dir, --capture-at, ...).
+// The three lines to change when the real pieces arrive.
+
+/// How the game looks (the rendering engineer's GameVisuals goes here).
+GameVisuals createVisuals() => PlaceholderVisuals();
+
+/// How the game sounds (the audio engineer's GameAudio goes here).
+GameAudio createAudio() => const SilentAudio();
+
+/// The root widget over the game (the real interface goes here). It gets
+/// nothing but the [GameController].
+Widget buildGameRoot(GameController game) => GameShell(game: game);
+
 void main(List<String> arguments) {
   final args = DevArgs.parse(arguments);
   runWithDevHarness(args, () => runApp(SlingshotApp(args: args)));
 }
 
-class SlingshotApp extends StatelessWidget {
+const _sandboxScenarios = {'stack', 'perf150', 'probe'};
+
+class SlingshotApp extends StatefulWidget {
   const SlingshotApp({super.key, required this.args});
 
   final DevArgs args;
 
   @override
+  State<SlingshotApp> createState() => _SlingshotAppState();
+}
+
+class _SlingshotAppState extends State<SlingshotApp> {
+  SlingshotGame? _game;
+
+  @override
+  void initState() {
+    super.initState();
+    final args = widget.args;
+    if (_sandboxScenarios.contains(args.scenario)) return;
+
+    final scenario = Scenario.parse(args.scenario);
+    final game = SlingshotGame(
+      visuals: createVisuals(),
+      audio: createAudio(),
+      levels: scenario.levelsFor(Levels.all()),
+    );
+    game
+      ..devTimeScale = args.timeScale
+      // The capture clock starts with the first frame of the loaded scene.
+      ..onFirstFrame = CaptureHarness.markSceneReady;
+    game.loaded.catchError((Object error) {
+      debugPrint('[main] the game failed to load: $error');
+    });
+    ScenarioRunner(
+      game,
+      scenario,
+      capture: args.captureDir == null ? null : CaptureHarness.captureNow,
+      onDone: () {
+        // Timed captures quit by themselves; a purely scripted run quits
+        // here, after the last scripted frame has had time to be written.
+        if (args.exitAfterCapture &&
+            args.captureDir != null &&
+            args.captureAt.isEmpty) {
+          Future<void>.delayed(
+            const Duration(milliseconds: 900),
+            () => exit(0),
+          );
+        }
+      },
+    ).attach();
+    _game = game;
+  }
+
+  @override
+  void dispose() {
+    _game?.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final game = _game;
     return CaptureHarness(
-      args: args,
+      args: widget.args,
       child: MaterialApp(
-        title: 'Slingshot',
+        title: 'Topple Town',
         debugShowCheckedModeBanner: false,
         theme: ThemeData.dark(),
-        home: Scaffold(body: SandboxView(args: args)),
+        home: Scaffold(
+          body: game == null
+              ? SandboxView(args: widget.args)
+              : buildGameRoot(game),
+        ),
       ),
     );
   }
