@@ -114,6 +114,7 @@ def main():
         if do_beauty and not failures:
             preview.beauty_structure(MODELS, os.path.join(PREVIEWS, "beauty_structure.png"), assets)
             preview.beauty_lineup(MODELS, os.path.join(PREVIEWS, "beauty_lineup.png"))
+            preview.vertex_color_sheet(MODELS, os.path.join(PREVIEWS, "sheet_vertex_colors.png"))
     print("total %.1fs" % (time.time() - t0))
     if failures:
         print("\n==================== CONTRACT VIOLATIONS ====================")

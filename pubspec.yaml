@@ -42,6 +42,7 @@ dependencies:
   # Imported by hook/build.dart (the flutter_scene asset build hook).
   hooks: ^2.0.0
   flutter_scene_soloud: ^0.3.0
+  shared_preferences: ^2.5.6
 
 dev_dependencies:
   flutter_test:
@@ -81,6 +82,15 @@ flutter:
       platforms:
         - web
   uses-material-design: true
+
+  # Interface typefaces (SIL Open Font License, texts in assets/fonts).
+  fonts:
+    - family: Titan One
+      fonts:
+        - asset: assets/fonts/TitanOne-Regular.ttf
+    - family: Fredoka
+      fonts:
+        - asset: assets/fonts/Fredoka-Variable.ttf
 
   # To add assets to your application, add an assets section, like this:
   # assets:

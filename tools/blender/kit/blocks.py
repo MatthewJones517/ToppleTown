@@ -97,13 +97,13 @@ def wood_cube():
 
 
 # ---------------------------------------------------------------- stone ----
-def chip_corners(bm, half, rng, count, dmin=0.07, dmax=0.13, mat=1):
+def chip_corners(bm, half, rng, count, dmin=0.07, dmax=0.13, mat=1, skew=(0.5, 1.3)):
     """Knock off corners with planes; the cuts only ever remove material."""
     corners = [(sx, sy, sz) for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)]
     rng.shuffle(corners)
     for c in corners[:count]:
         cpos = Vector((c[0] * half[0], c[1] * half[1], c[2] * half[2]))
-        nrm = Vector((c[0] * rng.uniform(0.5, 1.3), c[1] * rng.uniform(0.5, 1.3), c[2] * rng.uniform(0.5, 1.3)))
+        nrm = Vector((c[0] * rng.uniform(*skew), c[1] * rng.uniform(*skew), c[2] * rng.uniform(*skew)))
         nrm.normalize()
         depth = rng.uniform(dmin, dmax)
         res = bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], dist=1e-6,
@@ -132,7 +132,7 @@ def stone_block():
 
 
 def stone_cube():
-    return _stone("block_stone_cube", (0.6, 0.6, 0.6), 23, 2)
+    return _stone("block_stone_cube", (0.6, 0.6, 0.6), 29, 3)
 
 
 def stone_slab():
@@ -152,7 +152,7 @@ def stone_pillar():
               (hh - b, 1), (hh, kb)]
     loops = [[Vector((p.x * k, p.y * k, z)) for p in prof] for z, k in levels]
     bm = loft(loops)
-    chip_corners(bm, (hw, hw, hh), rng, 2, 0.06, 0.10)
+    chip_corners(bm, (hw, hw, hh), rng, 3, 0.05, 0.08, skew=(0.85, 1.15))
     a.root.add(bm, ["mat_stone", "mat_stone_dark"], smooth=38)
     return a
 

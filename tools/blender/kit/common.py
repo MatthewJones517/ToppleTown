@@ -29,8 +29,8 @@ PALETTE = {
     # building blocks
     "mat_wood_light": ("#E3A85F", 0.75, 0.0),
     "mat_wood_dark": ("#A9642F", 0.80, 0.0),
-    "mat_stone": ("#A3B5C9", 0.85, 0.0),
-    "mat_stone_dark": ("#70839A", 0.90, 0.0),
+    "mat_stone": ("#A9B6C6", 0.85, 0.0),
+    "mat_stone_dark": ("#74859B", 0.90, 0.0),
     "mat_glass": ("#8FE3CB", 0.12, 0.0),
     "mat_glass_edge": ("#C6F8E8", 0.10, 0.0),
     "mat_glass_shine": ("#F4FFFB", 0.05, 0.0),
@@ -62,10 +62,10 @@ PALETTE = {
     "mat_gem_blue": ("#2F8CFF", 0.15, 0.0),
     # slingshot
     "mat_rope": ("#DDBD80", 0.90, 0.0),
-    "mat_leather": ("#8C4C2B", 0.70, 0.0),
-    "mat_leather_dark": ("#5E3220", 0.70, 0.0),
+    "mat_leather": ("#B06A3C", 0.70, 0.0),
+    "mat_leather_dark": ("#7A4426", 0.70, 0.0),
     "mat_dirt": ("#93694A", 0.95, 0.0),
-    "mat_rock_ammo": ("#7C7168", 0.85, 0.0),
+    "mat_rock_ammo": ("#857A70", 0.85, 0.0),
     # environment
     "mat_trunk": ("#8B5A3A", 0.85, 0.0),
     "mat_leaf": ("#5DC04B", 0.80, 0.0),
@@ -398,6 +398,15 @@ def clip_below(bm, z=0.0, cap=False, mat=0):
     return bm
 
 
+def floor_clamp(bm, z=0.0):
+    """Nothing below the ground plane."""
+    for v in bm.verts:
+        if v.co.z < z:
+            v.co.z = z
+    bm.normal_update()
+    return bm
+
+
 def bm_bvh(bm):
     bm.verts.ensure_lookup_table()
     bm.faces.ensure_lookup_table()
@@ -554,7 +563,7 @@ class Asset:
         # vertex colour bake settings
         self.ao_strength = 0.60
         self.ao_dist = None        # None = automatic from asset size
-        self.ao_gain = 1.7
+        self.ao_gain = 2.1
         self.ao_ground = None      # Z of a virtual ground plane that occludes
         self.sky = 0.0             # 0..1 extra darkening of downward facing parts
         self.meta = {}             # extra data for the manifest

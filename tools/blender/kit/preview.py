@@ -14,7 +14,7 @@ from .contract import SPECS, CATEGORIES
 from .verify import import_glb
 
 SKY = "#9CCBF2"
-FLOOR = "#DCE3EA"
+FLOOR = "#B9C4D0"
 FACES = ("face_idle", "face_scared", "face_ko")
 
 
@@ -77,7 +77,7 @@ def apply_preview_materials(objs):
                 slot.material = preview_material(slot.material.name)
 
 
-def setup_scene(res=(800, 800), samples=24, sky=SKY, sun_dir=(-0.45, -0.62, 0.85), sun_energy=3.6, ambient=0.85):
+def setup_scene(res=(800, 800), samples=24, sky=SKY, sun_dir=(-0.45, -0.62, 0.85), sun_energy=3.0, ambient=0.7):
     sc = bpy.context.scene
     sc.render.engine = "BLENDER_EEVEE"
     sc.render.resolution_x, sc.render.resolution_y = res
@@ -185,7 +185,7 @@ def render_asset(asset_id, root, objs, out_dir, res=800):
         add_floor(lo.z)
     direction = VIEW[spec["cat"]]
     if asset_id == "pouch":
-        direction = (0.55, 1.0, 0.45)       # look into the cradle
+        direction = (-0.75, -1.0, 0.45)     # outside of the cradle, as the player sees it
     if asset_id == "platform_cliff":
         direction = (-0.4, -1.0, 0.45)
     frame(cam, lo, hi, direction)
@@ -212,6 +212,9 @@ def render_asset(asset_id, root, objs, out_dir, res=800):
         if asset_id == "slingshot":
             frame(cam, lo, hi, (0.9, -0.5, 0.3))
             render(os.path.join(out_dir, "slingshot__side.png"))
+        if asset_id == "pouch":
+            frame(cam, lo, hi, (0.55, 1.0, 0.45))
+            render(os.path.join(out_dir, "pouch__inside.png"))
     return out
 
 
@@ -349,17 +352,55 @@ def beauty_lineup(models_dir, out_png, res=(1600, 900)):
     for k, (v, face) in enumerate((("villager_farmer", "face_idle"), ("villager_knight", "face_scared"),
                                    ("villager_king", "face_idle"), ("villager_jester", "face_ko"))):
         P(v, (-1.35 + 0.9 * k, 0.65, 0), face=face)
-    P("rock_a", (-0.9, 0.28, 0.95), 0)
-    P("rock_b", (-0.2, 0.28, 1.05), 40)
-    P("rock_c", (0.5, 0.28, 0.95), 100)
-    P("pouch", (1.25, 0.3, 1.0), 180)
+    P("rock_a", (-2.25, 0.28, 0.9), 0)
+    P("rock_b", (-1.6, 0.28, 1.1), 40)
+    P("rock_c", (1.55, 0.28, 1.1), 100)
+    P("pouch", (2.2, 0.3, 0.95), 160)
     P("block_tnt_crate", (2.35, 0.5, 0.0), 0)
     P("block_stone_cube", (-2.35, 0.5, 0.0), 0)
-    P("grass_tuft", (1.9, 0, 1.0))
-    P("flower_a", (-1.6, 0, 1.1))
-    P("mushroom", (2.0, 0, 0.6))
+    P("grass_tuft", (0.9, 0, 1.2))
+    P("flower_a", (-0.9, 0, 1.2))
+    P("mushroom", (0.2, 0, 1.3))
     P("bush_a", (-2.6, 0, -1.6))
     P("tree_round", (2.5, 0, -5.5))
     cam.data.clip_start, cam.data.clip_end = 0.05, 500
-    aim(cam, (0.5, -4.6, 1.35), (0.0, 0.0, 0.62), 50)
+    aim(cam, (0.5, -4.9, 1.45), (0.0, 0.0, 0.60), 50)
+    render(out_png)
+
+
+def vertex_color_sheet(models_dir, out_png, res=(1800, 700)):
+    """Baked vertex colours only (what the engine multiplies over base colour)."""
+    reset_scene()
+    sc, cam = setup_scene(res, samples=8, sky="#808080", ambient=0.0, sun_energy=0.0)
+    m = bpy.data.materials.new("pv_vc_only")
+    nt = m.node_tree
+    for n in list(nt.nodes):
+        nt.nodes.remove(n)
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    em = nt.nodes.new("ShaderNodeEmission")
+    vc = nt.nodes.new("ShaderNodeVertexColor")
+    nt.links.new(vc.outputs["Color"], em.inputs["Color"])
+    nt.links.new(em.outputs["Emission"], out.inputs["Surface"])
+    x = 0.0
+    for asset_id, face, sc_ in (("block_wood_post", None, 1.6), ("block_tnt_crate", None, 2.2),
+                                ("villager_farmer", "face_idle", 2.6), ("villager_king", "face_scared", 2.6),
+                                ("slingshot", None, 1.0), ("mushroom", None, 3.0), ("tree_round", None, 0.62),
+                                ("platform_cliff", None, 0.42), ("cloud_a", None, 0.45), ("windmill", None, 0.36)):
+        root, objs = import_glb(os.path.join(models_dir, asset_id + ".glb"))
+        lo, hi = world_bounds(objs)
+        w = (hi.x - lo.x) * sc_
+        root.scale = (sc_, sc_, sc_)
+        root.location = (x + w / 2 - (lo.x + hi.x) / 2 * sc_, 0, -lo.z * sc_)
+        x += w + 0.5
+        for o in objs:
+            base = o.name.split(".")[0]
+            if base in FACES:
+                o.hide_render = (base != face)
+            if o.type == "MESH":
+                for slot in o.material_slots:
+                    slot.material = m
+    cam.data.type = "ORTHO"
+    cam.data.ortho_scale = x + 0.5
+    cam.data.clip_end = 500
+    aim(cam, (x / 2 - 0.25 - 12, -40, 16), (x / 2 - 0.25, 0, 1.6))
     render(out_png)

@@ -7,7 +7,7 @@ import bmesh
 from mathutils import Vector, Matrix, noise
 
 from .common import (Asset, new_bm, lathe, tube, icosphere, rbox, loft, prism, displace, squash_below, clip_below,
-                     cull_interior, paint_faces, paint_layer, xform, bounds, shade, shade_flat)
+                     cull_interior, paint_faces, paint_layer, xform, bounds, shade, shade_flat, floor_clamp)
 from .blocks import rrect
 
 
@@ -35,8 +35,10 @@ def fit_height(parts, height):
         xform(p[0], scale=(k, k, k))
 
 
-def add_all(node, parts):
+def add_all(node, parts, ground=True):
     for p in parts:
+        if ground:
+            floor_clamp(p[0])
         node.add(p[0], p[1], smooth=p[2] if len(p) > 2 else 60)
 
 
@@ -98,8 +100,9 @@ def tree_tall():
 def tree_blossom():
     a = Asset("tree_blossom")
     a.ao_ground, a.ao_dist, a.sky, a.ao_strength = 0.0, 1.0, 0.40, 0.7
-    path = [(0, 0, 0), (0.03, 0, 0.22), (0.10, 0, 0.7), (-0.08, 0, 1.3), (0.04, 0, 1.9), (0.08, 0, 2.3)]
-    a.root.add(tube(path, [0.46, 0.33, 0.27, 0.23, 0.21, 0.16], segs=9, cap_start=False), "mat_trunk", smooth=60)
+    path = [(0, 0, -0.05), (0.03, 0, 0.22), (0.10, 0, 0.7), (-0.08, 0, 1.3), (0.04, 0, 1.9), (0.08, 0, 2.3)]
+    a.root.add(floor_clamp(tube(path, [0.46, 0.33, 0.27, 0.23, 0.21, 0.16], segs=9, cap_start=False)), "mat_trunk",
+               smooth=60)
     a.root.add(tube([(-0.04, 0, 1.25), (-0.45, 0.05, 1.7), (-0.85, 0.1, 2.1)], [0.15, 0.12, 0.09], segs=7),
                "mat_trunk", smooth=60)
     a.root.add(tube([(0.0, 0, 1.55), (0.5, -0.05, 1.95), (0.9, -0.1, 2.3)], [0.14, 0.11, 0.08], segs=7),
@@ -250,7 +253,7 @@ def mushroom():
         z, n2 = cap_point(rad)
         ca, sa = cos(radians(ang)), sin(radians(ang))
         nrm = Vector((n2.x * ca, n2.x * sa, n2.z))
-        d = icosphere(size, 1 if size > 0.04 else 0, scale=(1, 1, 0.32))
+        d = icosphere(size, 1, scale=(1, 1, 0.42))
         d.transform(Matrix.Translation(Vector((rad * ca, rad * sa, z)) + nrm * 0.002)
                     @ Vector((0, 0, 1)).rotation_difference(nrm).to_matrix().to_4x4())
         parts.append((d, "mat_mushroom_dot", 70))
@@ -279,6 +282,8 @@ def _boulder(asset_id, radius, scale, seed, facets, sink):
     xform(bm, scale=scale)
     xform(bm, loc=(0, 0, radius * scale[2] * (1.0 - sink)))
     clip_below(bm, 0.0)
+    lo, hi = bounds(bm)
+    xform(bm, loc=(-(lo.x + hi.x) / 2, -(lo.y + hi.y) / 2, 0))
     top = max(v.co.z for v in bm.verts)
     for f in bm.faces:
         if f.normal.z > 0.55 and f.calc_center_median().z > top * 0.5:
@@ -310,6 +315,8 @@ def fence_segment():
             pts.append((-1.0 + 2.0 * t, 0.012 * env * sin(ph + 5 * t), z - 0.025 * env + 0.012 * env * sin(ph * 2 + 7 * t)))
         rail = tube(pts, [0.052, 0.056, 0.05, 0.055, 0.05, 0.052], segs=6, cap_start=False, cap_end=False,
                     squash=0.72, ref=(0, 0, 1))
+        for v in rail.verts:
+            v.co.x = max(-1.0, min(1.0, v.co.x))
         a.root.add(rail, "mat_wood_light", smooth=50)
         a.root.add(icosphere(0.02, 0, scale=(1, 0.6, 1), loc=(-1.0, -0.072, z)), "mat_metal", smooth=80)
     a.notes.append("post only at -X end (centred on x=-1.0); rails end exactly at x=+1.0 inside the next post")
@@ -347,7 +354,7 @@ def _cloud(asset_id, specs, floor, seed):
     cull_interior(blobs)
     parts = [(b, "mat_cloud", 75) for b in blobs]
     recenter(parts)
-    add_all(a.root, parts)
+    add_all(a.root, parts, ground=False)
     return a
 
 
@@ -362,8 +369,8 @@ def cloud_b():
 
 
 def cloud_c():
-    return _cloud("cloud_c", [(-4.9, 0, -0.4, 1.15), (-3.4, 0.1, 0.2, 1.7), (-1.3, -0.1, 0.75, 2.2),
-                              (0.9, 0.1, 0.3, 1.8), (2.9, -0.05, 0.85, 2.15), (4.8, 0, -0.3, 1.3)], -1.0, 80.0)
+    return _cloud("cloud_c", [(-4.7, 0, -0.4, 1.1), (-3.3, 0.1, 0.2, 1.7), (-1.3, -0.1, 0.75, 2.2),
+                              (0.9, 0.1, 0.3, 1.8), (2.8, -0.05, 0.85, 2.1), (4.55, 0, -0.3, 1.25)], -1.0, 80.0)
 
 
 # ---------------------------------------------------- hills and mountain ----
@@ -388,7 +395,8 @@ def _hill(asset_id, ax, by, height_fn, seed, rings=9, segs=32):
         bm.faces.new((top, rr[0][i], rr[0][j]))
         for k in range(rings - 1):
             bm.faces.new((rr[k][i], rr[k + 1][i], rr[k + 1][j], rr[k][j]))
-    bm.normal_update()
+    lo, hi = bounds(bm)
+    xform(bm, loc=(-(lo.x + hi.x) / 2, -(lo.y + hi.y) / 2, 0))
     zmax = max(v.co.z for v in bm.verts)
     paint_by(bm, lambda co, f: 0.80 + 0.20 * min(1.0, co.z / (zmax * 0.75)))
     a.root.add(bm, "mat_hill", smooth=80)
