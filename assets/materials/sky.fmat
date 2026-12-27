@@ -1,0 +1,90 @@
+// Storybook sky: a three-stop gradient, a soft warm glow around the sun,
+// and painted cloud streaks that drift along the horizon. It is drawn as the
+// backdrop and also baked into the image-based ambient light, so the shadow
+// color of the whole world follows it.
+material {
+  name: "StorybookSky",
+  parameters: [
+    { type: vec3, name: zenith_color, default: [0.06, 0.25, 0.80] },
+    { type: vec3, name: mid_color, default: [0.20, 0.52, 1.0] },
+    { type: vec3, name: horizon_color, default: [0.62, 0.84, 1.0] },
+    { type: vec3, name: ground_color, default: [0.32, 0.52, 0.22] },
+    { type: vec3, name: sun_direction, default: [-0.4, 0.8, 0.4] },
+    { type: vec3, name: sun_color, default: [1.0, 0.86, 0.62] },
+    { type: float, name: sun_glow, default: 1.0 },
+    { type: vec3, name: cloud_color, default: [1.0, 0.98, 0.96] },
+    { type: float, name: cloud_amount, default: 0.45 },
+    { type: float, name: cloud_drift, default: 0.0 },
+    { type: float, name: brightness, default: 0.92 },
+  ],
+}
+
+sky {
+  float Hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+  }
+
+  float ValueNoise(vec2 p) {
+    vec2 cell = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = Hash21(cell);
+    float b = Hash21(cell + vec2(1.0, 0.0));
+    float c = Hash21(cell + vec2(0.0, 1.0));
+    float d = Hash21(cell + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+  }
+
+  float Fbm(vec2 p) {
+    float sum = 0.0;
+    float amplitude = 0.5;
+    for (int i = 0; i < 4; i++) {
+      sum += ValueNoise(p) * amplitude;
+      p = p * 2.03 + vec2(17.1, 9.2);
+      amplitude *= 0.5;
+    }
+    return sum;
+  }
+
+  vec3 Sky(vec3 direction) {
+    float height = direction.y;
+    float up = clamp(height, 0.0, 1.0);
+
+    // Gradient: pale at the horizon, a saturated band above it, deep at the
+    // top.
+    vec3 color = mix(material_params.horizon_color, material_params.mid_color,
+                     smoothstep(0.0, 0.28, up));
+    color = mix(color, material_params.zenith_color, smoothstep(0.22, 0.95, up));
+
+    // Painted streaks: stretched noise on a flat layer far overhead, thinned
+    // toward the zenith so the top of the sky stays calm.
+    vec2 layer = direction.xz / (height + 0.16);
+    layer = vec2(layer.x * 0.22 + material_params.cloud_drift, layer.y * 0.75);
+    float streak = Fbm(layer * 1.6);
+    float cover = smoothstep(1.0 - material_params.cloud_amount * 0.62,
+                             1.0 - material_params.cloud_amount * 0.62 + 0.10,
+                             streak + 0.34);
+    cover *= smoothstep(0.015, 0.10, height) * (1.0 - smoothstep(0.30, 0.62, height));
+    // Two tones, like a brush loaded with white and a little lilac.
+    vec3 cloud = mix(material_params.cloud_color * vec3(0.80, 0.86, 1.0),
+                     material_params.cloud_color,
+                     smoothstep(0.55, 0.72, streak + 0.34));
+    color = mix(color, cloud, cover * 0.85);
+
+    // Sun: a wide warm bloom and a small hot disc.
+    float toward_sun =
+        max(dot(direction, normalize(material_params.sun_direction)), 0.0);
+    float glow = pow(toward_sun, 6.0) * 0.22 + pow(toward_sun, 48.0) * 0.5 +
+                 smoothstep(0.9993, 0.9997, toward_sun) * 6.0;
+    color += material_params.sun_color * glow * material_params.sun_glow;
+
+    // Below the horizon: haze, then the color of the land, so the ambient
+    // light from below is a soft green bounce and not black.
+    vec3 below = mix(material_params.horizon_color, material_params.ground_color,
+                     smoothstep(0.0, -0.22, height));
+    color = mix(color, below, smoothstep(0.004, -0.012, height));
+    return color * material_params.brightness;
+  }
+}
