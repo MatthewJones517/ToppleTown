@@ -10,16 +10,33 @@ import '../game/contract/audio.dart';
 /// Wraps any [GameAudio] with a mute switch, because the audio contract has
 /// none. Give the same gate to the game and to the interface and the menu's
 /// mute button silences both.
+///
+/// When the player behind [inner] can silence its own output, pass that as
+/// [silence]: the music and the other loops then play on unheard and come
+/// back exactly where they are. Without it the gate can only turn each loop
+/// down to nothing, which stops it, and turning the sound back on starts
+/// the music again from its first bar.
 class MuteGate implements GameAudio {
-  MuteGate(this.inner, {bool muted = false}) : muted = ValueNotifier(muted) {
-    this.muted.addListener(_applyLoops);
+  MuteGate(this.inner, {bool muted = false, this.silence})
+    : muted = ValueNotifier(muted) {
+    this.muted.addListener(_onMuted);
+    if (muted) silence?.call(true);
   }
 
   final GameAudio inner;
   final ValueNotifier<bool> muted;
+
+  /// Silences (true) or restores (false) everything [inner] plays.
+  final void Function(bool muted)? silence;
+
   final Map<SfxLoop, ({double volume, double pitch})> _loops = {};
 
-  void _applyLoops() {
+  void _onMuted() {
+    final silence = this.silence;
+    if (silence != null) {
+      silence(muted.value);
+      return;
+    }
     for (final entry in _loops.entries) {
       inner.setLoop(
         entry.key,
@@ -45,6 +62,10 @@ class MuteGate implements GameAudio {
 
   @override
   void setLoop(SfxLoop loop, {required double volume, double pitch = 1}) {
+    if (silence != null) {
+      inner.setLoop(loop, volume: volume, pitch: pitch);
+      return;
+    }
     _loops[loop] = (volume: volume, pitch: pitch);
     inner.setLoop(loop, volume: muted.value ? 0 : volume, pitch: pitch);
   }
@@ -55,7 +76,7 @@ class MuteGate implements GameAudio {
 
   @override
   void dispose() {
-    muted.removeListener(_applyLoops);
+    muted.removeListener(_onMuted);
     muted.dispose();
     inner.dispose();
   }

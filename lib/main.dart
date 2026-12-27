@@ -94,6 +94,7 @@ import 'audio/soloud_game_audio.dart';
 import 'dev/capture.dart';
 import 'dev/game_shell.dart' as dev;
 import 'dev/sandbox_scene.dart';
+import 'dev/ui_taps.dart';
 import 'game/contract/audio.dart';
 import 'game/contract/hud.dart';
 import 'game/contract/visuals.dart';
@@ -116,6 +117,10 @@ import 'ui/widgets/motion.dart' show MovingScale;
 //                 counts and encode times every two seconds
 //   --gpu-frames=N  override Scene.maxGpuFramesInFlight (see where the game
 //                 sets it in lib/game/slingshot_game.dart), to measure it
+//   --tap=KEY@T:KEY@T  press interface widgets by key at set times (see
+//                 lib/dev/ui_taps.dart)
+//   --real-progress  use the saved progress on disk even in a capture run
+//                 (to measure saving; it writes the player's real file)
 //   --no-layer-scale  draw cards, panels and popups that are changing size
 //                 afresh every frame instead of as a stretched picture
 //                 (MovingScale in lib/ui/widgets/motion.dart), to compare
@@ -138,8 +143,15 @@ GameAudio createAudio(DevArgs args) {
       args.extra.contains('--silent') ||
       (args.captureDir != null && !args.extra.contains('--sound'));
   if (quiet) return const SilentAudio();
-  final GameAudio audio = SoloudGameAudio();
-  return ui.MuteGate(args.frameStats ? _TimedAudio(audio) : audio);
+  final audio = SoloudGameAudio();
+  return ui.MuteGate(
+    args.frameStats ? _TimedAudio(audio) : audio,
+    // Mute at the output, so the music and ambience keep their place.
+    silence: (muted) {
+      FrameStats.mark(muted ? 'mute' : 'unmute');
+      audio.muted = muted;
+    },
+  );
 }
 
 /// Reports every sound call to [FrameStats]: which sound, on which frame,
@@ -192,7 +204,8 @@ Widget buildGameRoot(GameController game, GameAudio audio, DevArgs args) {
     controller: game,
     audio: audio,
     // Scripted capture runs must not read or write the player's saved bests.
-    progress: args.captureDir != null
+    progress:
+        args.captureDir != null && !args.extra.contains('--real-progress')
         ? ui.MemoryProgressStore()
         : ui.SharedPrefsProgressStore(),
   );
@@ -243,9 +256,11 @@ class _ToppleTownAppState extends State<ToppleTownApp> {
       ..devTimeScale = args.timeScale
       // The capture clock starts with the first frame of the loaded scene.
       ..onFirstFrame = CaptureHarness.markSceneReady;
-    game.loaded.catchError((Object error) {
-      debugPrint('[main] the game failed to load: $error');
-    });
+    game.loaded
+        .then((_) => UiTaps.schedule(args.extra))
+        .catchError((Object error) {
+          debugPrint('[main] the game failed to load: $error');
+        });
     ScenarioRunner(
       game,
       scenario,
