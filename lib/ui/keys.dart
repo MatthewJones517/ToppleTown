@@ -9,6 +9,8 @@ abstract final class UiKeys {
   static const Key pause = ValueKey('ui.pause');
   static const Key results = ValueKey('ui.results');
 
+  static const Key loadingQuit = ValueKey('ui.loading.quit');
+
   static const Key playButton = ValueKey('ui.menu.play');
   static const Key muteButton = ValueKey('ui.menu.mute');
   static const Key fullscreenButton = ValueKey('ui.menu.fullscreen');

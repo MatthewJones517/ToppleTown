@@ -48,6 +48,11 @@
 // - For a level to count as stable: nothing drifts sideways more than 2 cm,
 //   sinks more than 5 cm or turns more than 2 degrees, nobody is knocked
 //   out, and every body is asleep at the end of the check.
+// - The game hears about collisions once a frame, not once a physics step.
+//   By default the runner plays frames of one step (a 120 Hz display). To
+//   run a file as a 60 Hz display would, two steps to a frame:
+//     flutter test --dart-define=STEPS_PER_FRAME=2 test/game/my_level_test.dart
+//   or pass stepsPerFrame to LevelRunner.load. See [LevelRunner.step].
 
 import 'dart:math' as math;
 
@@ -218,18 +223,31 @@ class LevelReport {
 }
 
 class LevelRunner {
-  LevelRunner._(this.spec, this.physics, this.sim);
+  LevelRunner._(this.spec, this.physics, this.sim, this.stepsPerFrame);
+
+  /// What [stepsPerFrame] is when a test does not say: one, unless the run
+  /// was started with `--dart-define=STEPS_PER_FRAME=2`, which puts a whole
+  /// test file on a 60 Hz display without editing it.
+  static const int defaultStepsPerFrame = int.fromEnvironment(
+    'STEPS_PER_FRAME',
+    defaultValue: 1,
+  );
 
   /// Builds [spec] in a fresh headless world. With [settle] (the default)
-  /// it also runs the level until it reports ready.
+  /// it also runs the level until it reports ready. [stepsPerFrame] is how
+  /// many physics steps make one frame; see [step].
   static Future<LevelRunner> load(
     LevelSpec spec, {
     int index = 0,
     bool settle = true,
+    int stepsPerFrame = defaultStepsPerFrame,
   }) async {
+    if (stepsPerFrame < 1) {
+      throw ArgumentError.value(stepsPerFrame, 'stepsPerFrame', 'must be >= 1');
+    }
     final physics = HeadlessPhysics();
     final sim = GameSim(root: physics.root, physics: physics.world);
-    final runner = LevelRunner._(spec, physics, sim);
+    final runner = LevelRunner._(spec, physics, sim, stepsPerFrame);
     sim.onEvent = runner.events.add;
     sim.loadLevel(spec, index: index);
     await physics.pump();
@@ -243,8 +261,9 @@ class LevelRunner {
     LevelSpec spec,
     List<SlingAim> shots, {
     void Function(Object line)? log,
+    int stepsPerFrame = defaultStepsPerFrame,
   }) async {
-    final runner = await LevelRunner.load(spec);
+    final runner = await LevelRunner.load(spec, stepsPerFrame: stepsPerFrame);
     try {
       final stability = await runner.checkStability();
       log?.call(stability);
@@ -265,6 +284,13 @@ class LevelRunner {
   final HeadlessPhysics physics;
   final GameSim sim;
 
+  /// Physics steps in one frame. The live game steps physics 120 times a
+  /// second, so this is 1 for a display at 120 Hz or faster and 2 at 60 Hz.
+  final int stepsPerFrame;
+
+  /// Steps taken in the frame that is still open (0 between frames).
+  int _stepsThisFrame = 0;
+
   /// Every [GameEvent] the sim has emitted, oldest first.
   final List<GameEvent> events = [];
   final List<ShotReport> shots = [];
@@ -272,15 +298,55 @@ class LevelRunner {
 
   double get fixedTimestep => physics.fixedTimestep;
 
-  /// Advances [steps] fixed steps, running the rules before each and
-  /// delivering collision events after each, as the live game does.
+  /// One physics step: the rules, then the solver. Returns true when that
+  /// step was the last of its frame, which is when the caller has to
+  /// deliver the collision events with `await physics.pump()`.
+  ///
+  /// This is not async on purpose. Collision events travel on streams, and
+  /// any await, even of something already finished, lets some of them
+  /// through. The steps of one frame have to run with no await between
+  /// them, as they do in the engine's loop.
+  bool _stepOnce() {
+    sim.fixedStep(physics.fixedTimestep);
+    physics.step();
+    if (++_stepsThisFrame < stepsPerFrame) return false;
+    _stepsThisFrame = 0;
+    return true;
+  }
+
+  /// Delivers the collision events of a frame that was left part-way.
+  ///
+  /// Every helper that steps ends with this, so none of them hands back a
+  /// sim that has not heard about its last step: the caller's own await
+  /// would let an unknown part of those events through, a state the live
+  /// game is never in. The part-way frame simply counts as a short one (the
+  /// live game has those too, whenever a frame owes fewer steps), and the
+  /// next step starts a new frame. With one step per frame no frame is ever
+  /// left part-way and this does nothing.
+  Future<void> _endFrame() async {
+    if (_stepsThisFrame == 0) return;
+    _stepsThisFrame = 0;
+    await physics.pump();
+  }
+
+  /// Advances [steps] fixed steps in frames of [stepsPerFrame].
+  ///
+  /// Every step runs the rules and then the solver, as in the live game.
+  /// Collision events reach the rules only after the last step of a frame:
+  /// the live game runs all the steps a frame owes back to back and the
+  /// events arrive afterwards. So with two steps per frame the rules run
+  /// the second step without knowing what the first one hit. With one step
+  /// per frame (the default) events arrive after every step.
+  ///
+  /// The last frame is cut short when [steps] does not fill it (see
+  /// [_endFrame]), so stepping one step per call gives one-step frames
+  /// whatever [stepsPerFrame] is. Use [runUntil] to look at the sim after
+  /// each step of whole frames.
   Future<void> step([int steps = 1]) async {
-    final dt = physics.fixedTimestep;
     for (var i = 0; i < steps; i++) {
-      sim.fixedStep(dt);
-      physics.step();
-      await physics.pump();
+      if (_stepOnce()) await physics.pump();
     }
+    await _endFrame();
   }
 
   Future<void> advance(double seconds) =>
@@ -288,14 +354,19 @@ class LevelRunner {
 
   /// Steps until [done] is true or [maxSeconds] pass. Returns the simulated
   /// seconds it took.
+  ///
+  /// [done] is asked after every step. After a step that did not end its
+  /// frame it sees the sim as the rules will see it on the next step: moved
+  /// on, but not yet told about that step's collisions.
   Future<double> runUntil(
     bool Function() done, {
     double maxSeconds = 30,
   }) async {
     final start = sim.time;
     while (!done() && sim.time - start < maxSeconds) {
-      await step();
+      if (_stepOnce()) await physics.pump();
     }
+    await _endFrame();
     return sim.time - start;
   }
 
@@ -318,7 +389,9 @@ class LevelRunner {
     var maxSpeed = 0.0;
     final steps = (seconds / physics.fixedTimestep).round();
     for (var i = 0; i < steps; i++) {
-      await step();
+      // Speeds and sleep come straight from the solver, so sampling them in
+      // the middle of a frame is fine.
+      if (_stepOnce()) await physics.pump();
       if (i % 6 != 0) continue;
       for (final block in sim.blocks) {
         if (!block.alive || block.body.isSleeping) continue;
@@ -329,6 +402,8 @@ class LevelRunner {
         maxSpeed = math.max(maxSpeed, villager.body.linearVelocity.length);
       }
     }
+    // The knock-outs reported below come from collision events.
+    await _endFrame();
     var maxDrift = 0.0;
     var maxSink = 0.0;
     var maxTilt = 0.0;
@@ -457,6 +532,9 @@ class LevelRunner {
         if (rock != null && rock.hasHit) hit = true;
         return sim.phase != SimPhase.flying && sim.phase != SimPhase.settling;
       }, maxSeconds: 40);
+      // runUntil may have delivered the last step's events after it last
+      // asked, when that step left a frame part-way.
+      if (rock != null && rock.hasHit) hit = true;
     }
     final report = ShotReport(
       shotNumber: sim.shotsUsed,

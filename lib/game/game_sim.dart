@@ -279,6 +279,37 @@ class GameSim {
   int _effectsInWindow = 0;
   int _soundsInWindow = 0;
 
+  /// Fixed steps run since the event loop last turned.
+  ///
+  /// Collision events travel on streams, so they reach [_onCollision] only
+  /// after whoever called [fixedStep] has gone back to the event loop. The
+  /// engine runs every step a frame owes back to back (two on a 60 Hz
+  /// display), so from the second one on the rules run before they have
+  /// heard what the step before hit. That is the case whenever this is
+  /// above zero at the top of [fixedStep]; see [_hearRockEarly].
+  int _stepsThisTurn = 0;
+
+  /// The villagers [_hearRockEarly] has already told the rules the rock
+  /// hit. Their collision events are still to come and must not count
+  /// twice.
+  final List<SimVillager> _heardEarly = [];
+
+  /// True while the flying rock has struck glass hard enough to break it
+  /// and the rules have not heard yet. Its [SimRock._prevVelocity] is left
+  /// alone meanwhile, so that the event, when it comes, still finds the
+  /// speed the rock came in with and not the speed it was left with.
+  bool _rockAtUnheardGlass = false;
+
+  /// How far apart the rock and something it has just struck can be one
+  /// step later: they bounce apart at no more than a tenth of the closing
+  /// speed (the restitution), 2.5 cm a step at full pull. Twice that.
+  static const double _touchSlack = 0.05;
+
+  /// The share of the momentum a body picked up in one step that must have
+  /// come out of the rock for the rock to count as what struck it. Alone it
+  /// would be all of it; half leaves room for whatever else was pushing.
+  static const double _struckShare = 0.5;
+
   // ------------------------------------------------------------ read side
 
   SimPhase get phase => _phase;
@@ -361,6 +392,8 @@ class GameSim {
     _effectWindowStart = 0;
     _effectsInWindow = 0;
     _soundsInWindow = 0;
+    _heardEarly.clear();
+    _rockAtUnheardGlass = false;
     _setPhase(SimPhase.idle);
   }
 
@@ -653,6 +686,16 @@ class GameSim {
   /// runner calls it directly).
   void fixedStep(double dt) {
     if (_phase == SimPhase.idle) return;
+    if (_stepsThisTurn++ == 0) {
+      // Microtasks run before the event loop turns, and so do the
+      // deliveries of the collision events of every step of this turn: by
+      // the next first step the rules have heard it all.
+      scheduleMicrotask(() => _stepsThisTurn = 0);
+      _heardEarly.clear();
+      _rockAtUnheardGlass = false;
+    } else {
+      _hearRockEarly();
+    }
     _time += dt;
     _phaseTime += dt;
 
@@ -775,7 +818,7 @@ class GameSim {
           done = true;
         }
       }
-      rock._prevVelocity.setFrom(velocity);
+      if (!_rockAtUnheardGlass) rock._prevVelocity.setFrom(velocity);
       if (_outOfBounds(rock.position)) {
         rock.flying = false;
         _removeRock(rock);
@@ -800,6 +843,98 @@ class GameSim {
         _spentRocks.removeAt(i);
       }
     }
+  }
+
+  /// Tells the rules what the flying rock hit in the step just solved,
+  /// while that step's collision events are still on their way (see
+  /// [_stepsThisTurn]).
+  ///
+  /// The rules below watch for velocities that jump. A pane the rock has
+  /// just struck jumps, so they would shatter it now, and the engine drops
+  /// the collision event of a collider that is gone: the rock would never
+  /// be given its speed back and the hit would never count. A villager the
+  /// rock struck would be put down to a jolt. So whatever those rules are
+  /// about to act on hears of the rock first, here, with what the event
+  /// would have said worked out from what the rock itself lost. This runs
+  /// before anything else in the step, which is when the event comes in
+  /// with one step to a frame, so both go the same way from here.
+  ///
+  /// Glass that did not jump is left for its event, which comes a step
+  /// late; [_rockAtUnheardGlass] keeps the rock's incoming speed for it.
+  /// So is TNT: a crate is still there when its event comes, and all it
+  /// loses is that one step.
+  void _hearRockEarly() {
+    final rock = _rock;
+    if (rock == null || !rock.flying || !_armed) return;
+    // The momentum the step took out of the rock. Gravity's share of it is
+    // 0.02 N*s, nothing next to a hit.
+    final impulse =
+        _rockMass * rock.body.linearVelocity.distanceTo(rock._prevVelocity);
+    final at = rock.position;
+    var owed = false;
+    for (var i = 0; i < _watched.length; i++) {
+      final block = _watched[i];
+      if (!block.alive || block.material != BlockMaterial.glass) continue;
+      if (block.body.isSleeping) continue;
+      final jolt = block.body.linearVelocity.distanceTo(block._prevVelocity);
+      final struck =
+          jolt > Tuning.glassBreakJoltDv &&
+          impulse >= _struckShare * block.mass * jolt;
+      if (!struck && impulse < Tuning.glassBreakImpulse) continue;
+      final half = block.kind.halfExtents;
+      if (!_within(at, block.body, half.x, half.y, half.z, rockRadius)) {
+        continue;
+      }
+      if (struck) {
+        // The pane is gone before its own event comes (if not here, then
+        // to the jolt rule below), so that event is dropped and nothing
+        // counts twice.
+        _hit(rock, block, impulse, at);
+      } else {
+        owed = true;
+      }
+    }
+    for (var i = 0; i < _villagers.length; i++) {
+      final villager = _villagers[i];
+      if (!villager.isStanding || villager.body.isSleeping) continue;
+      final jolt = villager.body.linearVelocity.distanceTo(
+        villager._prevVelocity,
+      );
+      // The capsule is its axis plus a radius all round.
+      if (jolt > Tuning.joltKoDv &&
+          impulse >= _struckShare * villager.mass * jolt &&
+          _within(
+            at,
+            villager.body,
+            0,
+            villagerHeight / 2 - villagerRadius,
+            0,
+            villagerRadius + rockRadius,
+          )) {
+        _heardEarly.add(villager);
+        _hit(rock, villager, impulse, at);
+      }
+    }
+    _rockAtUnheardGlass = owed;
+  }
+
+  /// Whether [point] is within [reach] (plus [_touchSlack]) of the box
+  /// with the given half extents that rides on [body].
+  static bool _within(
+    vm.Vector3 point,
+    RigidBody body,
+    double halfX,
+    double halfY,
+    double halfZ,
+    double reach,
+  ) {
+    final (position, rotation) = body.readSimulationPose();
+    final local = rotation.conjugated().rotate(point - position);
+    final dx = math.max(local.x.abs() - halfX, 0.0);
+    final dy = math.max(local.y.abs() - halfY, 0.0);
+    final dz = math.max(local.z.abs() - halfZ, 0.0);
+    final limit = reach + _touchSlack;
+    return dx * dx + dy * dy + dz * dz <= limit * limit;
   }
 
   void _stepVillagers(double dt) {
@@ -1030,22 +1165,29 @@ class GameSim {
     final a = _entities[event.nodeA];
     final b = _entities[event.nodeB];
     if (a == null && b == null) return;
+    // Old news: the rules were told when it happened.
+    if (a is SimRock && _heardEarly.remove(b)) return;
+    if (b is SimRock && _heardEarly.remove(a)) return;
     final contacts = event.contacts;
     var impulse = 0.0;
     for (var i = 0; i < contacts.length; i++) {
       impulse += contacts[i].impulse.abs();
     }
+    _hit(a, b, impulse, contacts.isEmpty ? null : contacts[0].worldPosition);
+  }
 
+  /// What a new contact between [a] and [b] does: damage, then the dust,
+  /// the sound and the shake. [point] is where they touched, when known.
+  void _hit(Object? a, Object? b, double impulse, vm.Vector3? point) {
     final SimRock? rock = a is SimRock ? a : (b is SimRock ? b : null);
     if (rock != null && rock.flying) rock.hasHit = true;
 
     if (_armed) {
-      final contactY = contacts.isEmpty ? null : contacts[0].worldPosition.y;
-      _applyHit(a, b, impulse, contactY);
-      _applyHit(b, a, impulse, contactY);
+      _applyHit(a, b, impulse, point?.y);
+      _applyHit(b, a, impulse, point?.y);
     }
 
-    if (impulse < 0.12 || contacts.isEmpty) return;
+    if (impulse < 0.12 || point == null) return;
     final massA = _massOf(a);
     final massB = _massOf(b);
     final reduced = massA.isInfinite
@@ -1058,7 +1200,6 @@ class GameSim {
       _effectsInWindow = 0;
       _soundsInWindow = 0;
     }
-    final point = contacts[0].worldPosition;
     // What got hit: the block if there is one (the one that is not the rock).
     final Object? struck = a is SimBlock ? a : (b is SimBlock ? b : null);
     final BlockMaterial? material = struck is SimBlock ? struck.material : null;

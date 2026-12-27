@@ -129,6 +129,19 @@ class FakeGameController implements GameController {
   void finishLoading() =>
       emit(const HudState(phase: GamePhase.menu, loadingProgress: 1));
 
+  /// Loading that went wrong where it had got to: the loading screen shows
+  /// [message] and a Quit button from then on.
+  void failLoading(String message) {
+    _cancelTimers();
+    emit(
+      HudState(
+        phase: GamePhase.loading,
+        loadingProgress: state.loadingProgress,
+        loadError: message,
+      ),
+    );
+  }
+
   /// Puts level [index] on screen in [phase] with nothing used yet.
   void beginLevel(int index, {GamePhase phase = GamePhase.aiming}) {
     final level = levels[index];

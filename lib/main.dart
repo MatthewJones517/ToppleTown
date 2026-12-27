@@ -103,6 +103,8 @@ import 'game/scenario.dart';
 import 'game/slingshot_game.dart';
 import 'render/stylized_visuals.dart';
 import 'ui/app.dart' as ui;
+import 'ui/screens/loading_screen.dart' show LoadingScreen;
+import 'ui/theme.dart' show ScaledUi, UiColors, UiText;
 import 'ui/widgets/motion.dart' show MovingScale;
 
 // The pieces the game is assembled from.
@@ -212,6 +214,33 @@ Widget buildGameRoot(GameController game, GameAudio audio, DevArgs args) {
   );
 }
 
+/// What the window shows when the game could not even be created: the
+/// loading screen in its failed state, with no game behind it.
+Widget buildStartFailure(String error) {
+  final hud = ValueNotifier(HudState(loadError: error));
+  return WidgetsApp(
+    title: ui.kGameTitle,
+    color: UiColors.sky,
+    debugShowCheckedModeBanner: false,
+    textStyle: UiText.body(18, color: UiColors.ink),
+    builder: (context, _) => ScaledUi(child: LoadingScreen(hud: hud)),
+  );
+}
+
+/// Ends a scripted run whose game never started. Nothing that would end it
+/// can still happen (no first frame, so no captures, and the scenario never
+/// finishes), and the exit code tells the script that it failed.
+Future<void> _failScriptedRun(String message) async {
+  stderr.writeln(message);
+  try {
+    await FrameStats.finish();
+    await stdout.flush();
+    await stderr.flush();
+  } finally {
+    exit(1);
+  }
+}
+
 void main(List<String> arguments) {
   final args = DevArgs.parse(arguments);
   runWithDevHarness(args, () => runApp(ToppleTownApp(args: args)));
@@ -241,11 +270,23 @@ class _ToppleTownAppState extends State<ToppleTownApp> {
 
     final scenario = Scenario.parse(args.scenario);
     final audio = createAudio(args);
-    final game = SlingshotGame(
-      visuals: createVisuals(),
-      audio: audio,
-      levels: scenario.levelsFor(Levels.all()),
-    );
+    final SlingshotGame game;
+    try {
+      game = SlingshotGame(
+        visuals: createVisuals(),
+        audio: audio,
+        levels: scenario.levelsFor(Levels.all()),
+      );
+    } catch (error, stack) {
+      // The 3D scene is created with the game and needs a graphics device,
+      // so a PC without a usable one fails here, before loading starts.
+      debugPrint('[main] the game could not be created: $error\n$stack');
+      if (args.exitAfterCapture) {
+        _failScriptedRun('[main] the game could not be created: $error');
+      }
+      _root = buildStartFailure('$error');
+      return;
+    }
     for (final arg in args.extra) {
       if (arg.startsWith('--gpu-frames=')) {
         final frames = int.tryParse(arg.substring('--gpu-frames='.length));
@@ -261,6 +302,9 @@ class _ToppleTownAppState extends State<ToppleTownApp> {
         .then((_) => UiTaps.schedule(args.extra))
         .catchError((Object error) {
           debugPrint('[main] the game failed to load: $error');
+          if (args.exitAfterCapture) {
+            _failScriptedRun('[main] the game failed to load: $error');
+          }
         });
     ScenarioRunner(
       game,

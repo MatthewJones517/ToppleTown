@@ -119,6 +119,7 @@ class HudState {
     this.pull = 0,
     this.paused = false,
     this.result,
+    this.loadError,
   });
 
   final GamePhase phase;
@@ -144,6 +145,10 @@ class HudState {
   /// Set when [phase] is [GamePhase.won] or [GamePhase.lost].
   final LevelResult? result;
 
+  /// Set when loading failed, to what went wrong. [phase] stays
+  /// [GamePhase.loading]: there is no game to go on to.
+  final String? loadError;
+
   int get shotsRemaining => shotsAllowed - shotsUsed;
 
   HudState copyWith({
@@ -160,6 +165,7 @@ class HudState {
     bool? paused,
     LevelResult? result,
     bool clearResult = false,
+    String? loadError,
   }) {
     return HudState(
       phase: phase ?? this.phase,
@@ -174,6 +180,7 @@ class HudState {
       pull: pull ?? this.pull,
       paused: paused ?? this.paused,
       result: clearResult ? null : (result ?? this.result),
+      loadError: loadError ?? this.loadError,
     );
   }
 }

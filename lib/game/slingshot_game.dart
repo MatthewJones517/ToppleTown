@@ -467,6 +467,12 @@ class SlingshotGame implements GameController {
       }
     } catch (error, stack) {
       debugPrint('[game] load failed: $error\n$stack');
+      // Tell the interface, so the loading screen can say so and offer a way
+      // out instead of showing a bar that never moves again. Set directly:
+      // _publish does nothing while the phase is loading.
+      if (!_disposed && _phase == GamePhase.loading) {
+        _hud.value = _hud.value.copyWith(loadError: '$error');
+      }
       rethrow;
     }
   }
@@ -1216,7 +1222,8 @@ class SlingshotGame implements GameController {
           _impact.setFrom(director.rock!);
         }
         director.setMode(CameraMode.hold);
-      } else {
+      } else if (!_paused) {
+        // While paused the rock keeps its speed, so the whoosh would go on.
         whoosh = (rock.body.linearVelocity.length / Tuning.launchSpeedMax)
             .clamp(0.0, 1.0);
       }

@@ -1,15 +1,21 @@
 import 'dart:math' as math;
+import 'dart:ui' show AppExitType;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../game/contract/audio.dart';
 import '../../game/contract/hud.dart';
 import '../keys.dart';
 import '../theme.dart';
+import '../widgets/chunky.dart';
 import '../widgets/hud_selector.dart';
 import '../widgets/title_logo.dart';
 
-/// Covers the scene while it loads: logo and a fat progress bar.
+/// Covers the scene while it loads: logo and a fat progress bar. If loading
+/// fails ([HudState.loadError]) the bar gives way to the reason and a Quit
+/// button, because nothing else will ever happen on this screen.
 class LoadingScreen extends StatelessWidget {
   const LoadingScreen({super.key, required this.hud});
 
@@ -37,10 +43,12 @@ class LoadingScreen extends StatelessWidget {
             children: [
               const TitleLogo(height: 280, dropIn: false),
               const SizedBox(height: 28),
-              HudSelector<double>(
+              HudSelector<(double, String?)>(
                 hud: hud,
-                select: (s) => s.loadingProgress.clamp(0.0, 1.0),
-                builder: (context, progress) {
+                select: (s) => (s.loadingProgress.clamp(0.0, 1.0), s.loadError),
+                builder: (context, state) {
+                  final (progress, error) = state;
+                  if (error != null) return _LoadFailed(error);
                   return Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -62,6 +70,67 @@ class LoadingScreen extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// What went wrong, and the one thing left to do about it.
+class _LoadFailed extends StatelessWidget {
+  const _LoadFailed(this.error);
+
+  final String error;
+
+  // Asks the framework to close the app instead of calling exit(): the
+  // request goes to the Windows runner and comes back as an exit request,
+  // the same one closing the window makes, so whoever listens for it
+  // (lib/main.dart shuts the game and the audio engine down there) still
+  // runs and the engine closes cleanly.
+  static void _quit() {
+    ServicesBinding.instance.exitApplication(AppExitType.cancelable);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ChunkyBox(
+          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 16),
+          // Narrower than the narrowest design canvas (1000 units), so a
+          // long error wraps inside the panel and then stops.
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 620),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'The game could not start.',
+                  textAlign: TextAlign.center,
+                  style: UiText.body(26, color: UiColors.ink, weight: 700),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  error,
+                  textAlign: TextAlign.center,
+                  maxLines: 4,
+                  overflow: TextOverflow.ellipsis,
+                  style: UiText.body(16, color: UiColors.inkSoft, weight: 500),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 22),
+        ChunkyButton(
+          key: UiKeys.loadingQuit,
+          onPressed: _quit,
+          label: 'QUIT',
+          tone: Tone.tomato,
+          height: 68,
+          minWidth: 220,
+          sound: Sfx.uiBack,
+        ),
+      ],
     );
   }
 }

@@ -35,6 +35,140 @@ VillagerSpec bystander() => villagerAt(9, 0.45, -32);
 int sum(LevelResult result) =>
     result.breakdown.fold(0, (total, line) => total + line.points);
 
+/// How fast [rock] is going over the ground. Nothing but gravity acts on a
+/// rock in flight (it has no drag until it has hit something), so this only
+/// changes when the rock touches something.
+double groundSpeed(SimRock rock) {
+  final velocity = rock.body.linearVelocity;
+  return vm.Vector2(velocity.x, velocity.z).length;
+}
+
+/// Steps [runner] after a release until [look] says stop. [look] is asked
+/// after every step, with the number of steps since the release.
+///
+/// Frames start at the release, so with two steps to a frame the odd steps
+/// open a frame and the even ones close it. [oneStepFrameFirst] plays the
+/// first step as a frame of its own, which swaps that around. With one step
+/// to a frame it changes nothing.
+Future<void> watchFlight(
+  LevelRunner runner,
+  bool Function(int steps) look, {
+  required bool oneStepFrameFirst,
+}) async {
+  var steps = 0;
+  if (oneStepFrameFirst) {
+    await runner.step();
+    steps = 1;
+  }
+  await runner.runUntil(() => look(steps++) || steps > 600);
+}
+
+/// What became of a rock thrown at a pane of glass.
+typedef Smash = ({
+  /// The step, counted from the release, in which the rock met the pane.
+  int contact,
+
+  /// The rock's ground speed until then.
+  double before,
+
+  /// Its ground speed, and whether the rules knew of the hit, at the first
+  /// look that found the pane gone.
+  double after,
+  bool hasHit,
+  bool broke,
+
+  /// Where the rock was twelve steps after it met the pane.
+  vm.Vector3 later,
+});
+
+/// Throws a rock at a lone glass pane standing at z = -20.
+Future<Smash> throwAtPane(
+  vm.Vector3 from,
+  vm.Vector3 velocity, {
+  required int stepsPerFrame,
+  bool oneStepFrameFirst = false,
+}) async {
+  final runner = await LevelRunner.load(
+    tiny([BlockSpec.at(BlockKind.glassPanel, 0, 0.8, -20)], [bystander()]),
+    stepsPerFrame: stepsPerFrame,
+  );
+  expect(runner.sim.fire(from, velocity), isTrue);
+  final rock = runner.sim.rock!;
+  final pane = runner.sim.blocks.single;
+  var before = groundSpeed(rock);
+  var contact = -1;
+  var after = double.nan;
+  var hasHit = false;
+  vm.Vector3? later;
+  await watchFlight(runner, (steps) {
+    final speed = groundSpeed(rock);
+    if (contact < 0) {
+      if ((speed - before).abs() > 1e-3) {
+        contact = steps;
+      } else {
+        before = speed;
+      }
+    }
+    if (after.isNaN && !pane.alive) {
+      after = speed;
+      hasHit = rock.hasHit;
+    }
+    if (contact >= 0 && steps == contact + 12) later = rock.position;
+    return later != null;
+  }, oneStepFrameFirst: oneStepFrameFirst);
+  final broke = !pane.alive;
+  runner.dispose();
+  expect(later, isNotNull, reason: 'the rock never met the pane');
+  return (
+    contact: contact,
+    before: before,
+    after: after,
+    hasHit: hasHit,
+    broke: broke,
+    later: later!,
+  );
+}
+
+/// Fires at a lone villager and says in which step the rock met it and what
+/// the knock-out was put down to.
+Future<({int contact, KoCause? cause, bool hasHit})> hitVillager({
+  required int stepsPerFrame,
+  bool oneStepFrameFirst = false,
+}) async {
+  final runner = await LevelRunner.load(
+    tiny([], [villagerAt(0, 0.45, -20)]),
+    stepsPerFrame: stepsPerFrame,
+  );
+  final aim = Sling.aimAt(vm.Vector3(0, 0.45, -20), pitchDeg: 12)!;
+  expect(
+    runner.sim.fire(
+      Sling.pouchPosition(Sling.defaultRest, aim),
+      Sling.velocity(aim),
+      power: aim.power,
+    ),
+    isTrue,
+  );
+  final rock = runner.sim.rock!;
+  final before = groundSpeed(rock);
+  var contact = -1;
+  await watchFlight(runner, (steps) {
+    if (contact < 0 && (groundSpeed(rock) - before).abs() > 1e-3) {
+      contact = steps;
+    }
+    // One step past the contact, so that a frame the contact opened is over
+    // and the rules have heard everything.
+    return contact >= 0 && steps > contact;
+  }, oneStepFrameFirst: oneStepFrameFirst);
+  final knockouts = runner.sim.knockouts;
+  final result = (
+    contact: contact,
+    cause: knockouts.isEmpty ? null : knockouts.single.cause,
+    hasHit: rock.hasHit,
+  );
+  runner.dispose();
+  return result;
+}
+
 void main() {
   group('stable start', () {
     for (final level in [...Levels.all(), Levels.testTnt()]) {
@@ -82,6 +216,29 @@ void main() {
     expect(event.points, Scoring.villager);
     expect(event.remaining, 0);
     runner.dispose();
+  });
+
+  test('a direct rock hit is put down to the rock, '
+      'whichever step of a frame it lands in', () async {
+    final one = await hitVillager(stepsPerFrame: 1);
+    final opens = await hitVillager(
+      stepsPerFrame: 2,
+      oneStepFrameFirst: one.contact.isEven,
+    );
+    final closes = await hitVillager(
+      stepsPerFrame: 2,
+      oneStepFrameFirst: one.contact.isOdd,
+    );
+    final cases = {
+      'one step to a frame': one,
+      'two steps, the hit opens a frame': opens,
+      'two steps, the hit closes a frame': closes,
+    };
+    for (final MapEntry(key: frames, value: hit) in cases.entries) {
+      expect(hit.contact, one.contact, reason: frames);
+      expect(hit.cause, KoCause.rock, reason: frames);
+      expect(hit.hasHit, isTrue, reason: frames);
+    }
   });
 
   test('a fall knocks a villager out', () async {
@@ -172,6 +329,82 @@ void main() {
     expect(runner.sim.blocks.single.alive, isFalse);
     expect(shot.phase, SimPhase.ready);
     runner.dispose();
+  });
+
+  group('a rock through glass keeps its speed, '
+      'whichever step of a frame it lands in', () {
+    final aim = Sling.aimAt(vm.Vector3(0, 0.8, -20), pitchDeg: 10)!;
+    const tossSpeed = 7.0;
+    // Each throw: where from, how fast, and how far the rock may be from
+    // where it is with one step to a frame, twelve steps on.
+    final throws = {
+      // The pane leaps away, which is enough to shatter it by itself. The
+      // rules see that before the next step whatever the frame, so the
+      // flight is the same but for rounding.
+      'thrown hard': (
+        Sling.pouchPosition(Sling.defaultRest, aim),
+        Sling.velocity(aim),
+        1e-4,
+      ),
+      // Too slow to make the pane leap: only the news of the hit breaks it,
+      // and when the hit opens a frame the news comes a step late. For that
+      // one step the rock moves at what the pane left it instead of at what
+      // it is given back, so it ends less than a step of that speed behind.
+      'tossed from close by': (
+        vm.Vector3(0, 0.9, -19),
+        vm.Vector3(0, 0.5, -tossSpeed),
+        Tuning.rockThroughGlassKeep * tossSpeed * Tuning.fixedTimestep,
+      ),
+    };
+    // The speeds compared are exact but for the solver's single precision,
+    // which is good to a few millionths of a meter a second here. A
+    // thousandth is far above that and far below what the rock loses when
+    // the smash goes wrong (it comes out at a third of its speed, not at
+    // seven tenths).
+    const tolerance = 1e-3;
+
+    for (final MapEntry(key: name, value: (from, velocity, drift))
+        in throws.entries) {
+      test(name, () async {
+        // The flight is the same in every run up to the pane, so the run of
+        // one-step frames says which step the rock lands in, and from that
+        // which runs put that step first in its frame and which last.
+        final one = await throwAtPane(from, velocity, stepsPerFrame: 1);
+        final opens = await throwAtPane(
+          from,
+          velocity,
+          stepsPerFrame: 2,
+          oneStepFrameFirst: one.contact.isEven,
+        );
+        final closes = await throwAtPane(
+          from,
+          velocity,
+          stepsPerFrame: 2,
+          oneStepFrameFirst: one.contact.isOdd,
+        );
+        final cases = {
+          'one step to a frame': one,
+          'two steps, the hit opens a frame': opens,
+          'two steps, the hit closes a frame': closes,
+        };
+        for (final MapEntry(key: frames, value: smash) in cases.entries) {
+          expect(smash.contact, one.contact, reason: frames);
+          expect(smash.broke, isTrue, reason: frames);
+          expect(smash.hasHit, isTrue, reason: frames);
+          expect(
+            smash.after,
+            closeTo(Tuning.rockThroughGlassKeep * smash.before, tolerance),
+            reason: frames,
+          );
+          expect(smash.after, closeTo(one.after, tolerance), reason: frames);
+          expect(
+            smash.later.distanceTo(one.later),
+            lessThan(drift),
+            reason: frames,
+          );
+        }
+      });
+    }
   });
 
   test('TNT explodes, chains and knocks out villagers nearby', () async {

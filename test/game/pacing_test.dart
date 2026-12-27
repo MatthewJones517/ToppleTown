@@ -250,16 +250,27 @@ void main() {
       // The same wall with the villager standing at its foot.
       final runner = await LevelRunner.load(_wallLevel(villagerX: 2.9));
       final shot = await _fire(runner, _atWall);
-      if (shot.phase == SimPhase.ready &&
-          shot.settling < Tuning.settleReloadMaxTime) {
-        expect(shot.threatAtEnd, isFalse);
-      }
-      // Slower to come back than the same shot with the villager away.
       final away = await LevelRunner.load(_wallLevel());
       final other = await _fire(away, _atWall);
-      if (shot.phase == SimPhase.ready) {
-        expect(shot.total, greaterThan(other.total));
+      // The villager has to come through the shot both times: knocked out,
+      // the level is won and nothing below is about the hand-back.
+      expect(shot.phase, SimPhase.ready);
+      expect(shot.knockouts, 0);
+      expect(other.phase, SimPhase.ready);
+      expect(other.knockouts, 0);
+      // At the cap the rock comes back whatever is still moving.
+      if (shot.settling < Tuning.settleReloadMaxTime) {
+        expect(shot.threatAtEnd, isFalse);
       }
+      // Slower to come back than the same shot with the villager away. The
+      // wait after the rock is spent is the part the villager decides (the
+      // rock's own tumble differs between the two), so that is compared
+      // too, by more than the timers' rounding.
+      expect(
+        shot.settling,
+        greaterThan(other.settling + Tuning.settleCheckInterval),
+      );
+      expect(shot.total, greaterThan(other.total));
       runner.dispose();
       away.dispose();
     });

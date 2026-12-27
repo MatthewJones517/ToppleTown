@@ -3,17 +3,28 @@
 
     python tools/audio/build.py            # render all, encode OGG, write manifest, verify
     python tools/audio/build.py --only poof,explosion --no-verify
+    python tools/audio/build.py --install  # as the first line, then copy the OGGs into assets/audio
+    python tools/audio/build.py --check    # build nothing: does assets/audio still match out/ogg?
 
 Outputs: out/wav/*.wav (16 bit masters), out/ogg/*.ogg (Vorbis q5 mono 44.1 kHz),
 out/manifest.json, and via verify.py out/report.json, out/report.md, out/spectrograms/*.png
 Standard library + ffmpeg only.
+
+The game does not load out/ (git ignores it): it loads the copies in assets/audio, and those are
+what gets committed. --install makes that copy, and only after the verification has passed; with
+--only it copies just the sounds named, because only those were rebuilt and verified. It never
+deletes anything from assets/audio. --check rebuilds and copies nothing: it compares every sound
+(or the --only ones) in out/ogg with assets/audio byte for byte, lists the ones that differ or
+are missing, and exits 1 if there are any. Run it before committing a change to a sound.
 """
 import argparse
 import array
 import concurrent.futures
+import filecmp
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -29,6 +40,7 @@ from sounds import SOUNDS  # noqa: E402
 OUT = os.path.join(HERE, "out")
 WAV_DIR = os.path.join(OUT, "wav")
 OGG_DIR = os.path.join(OUT, "ogg")
+INSTALL_DIR = os.path.join(os.path.dirname(os.path.dirname(HERE)), "assets", "audio")   # what the game loads
 WAV_CEILING_DB = -1.5   # sample peak ceiling of the masters
 OGG_CEILING_DB = -1.0   # decoded peak ceiling of the lossy files
 OGG_QUALITY = "5"
@@ -163,18 +175,75 @@ def render(name):
         ogg_bytes=os.path.getsize(ogg), render_s=round(time.time() - t_start, 2))
 
 
+def differing_files(src_dir, dst_dir, names):
+    """Compare the files called names in src_dir with their copies in dst_dir, byte for byte.
+
+    Returns [(name, what is wrong)] for the ones that are not identical; empty when all match.
+    """
+    bad = []
+    for n in names:
+        src, dst = os.path.join(src_dir, n), os.path.join(dst_dir, n)
+        if not os.path.isfile(src):
+            bad.append((n, "not built: no such file in %s" % src_dir))
+        elif not os.path.isfile(dst):
+            bad.append((n, "missing from %s" % dst_dir))
+        elif not filecmp.cmp(src, dst, shallow=False):
+            bad.append((n, "differs"))
+    return bad
+
+
+def install_files(src_dir, dst_dir, names):
+    """Make the files called names in dst_dir identical to those in src_dir.
+
+    Every other file in dst_dir is left alone, and so is a copy that is already identical.
+    Returns the names that had to be written.
+    """
+    os.makedirs(dst_dir, exist_ok=True)
+    written = [n for n, _ in differing_files(src_dir, dst_dir, names)]
+    for n in written:
+        shutil.copyfile(os.path.join(src_dir, n), os.path.join(dst_dir, n))
+    return written
+
+
+def check(names):
+    """The --check run: 0 when assets/audio holds exactly what out/ogg holds for these sounds."""
+    if not os.path.isdir(OGG_DIR):
+        print("check: %s does not exist, so there is nothing to compare: build first "
+              "(python tools/audio/build.py)" % OGG_DIR)
+        return 1
+    bad = differing_files(OGG_DIR, INSTALL_DIR, [n + ".ogg" for n in names])
+    for n, why in bad:
+        print("  %-24s %s" % (n, why))
+    if bad:
+        print("check: %d of %d sounds in %s do not match %s (python tools/audio/build.py --install "
+              "rebuilds, verifies and copies them)" % (len(bad), len(names), INSTALL_DIR, OGG_DIR))
+        return 1
+    print("check: all %d sounds in %s match %s" % (len(names), INSTALL_DIR, OGG_DIR))
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--only", help="comma separated sound names (their manifest entries are updated)")
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     ap.add_argument("--no-verify", action="store_true")
+    ap.add_argument("--install", action="store_true",
+                    help="after the verification passes, copy the built OGGs into assets/audio")
+    ap.add_argument("--check", action="store_true",
+                    help="build nothing: compare out/ogg with assets/audio and exit 1 on any difference")
     args = ap.parse_args()
+    if args.install and args.no_verify:
+        ap.error("--install copies only verified sounds, so it cannot be used with --no-verify")
+    if args.check and (args.install or args.no_verify):
+        ap.error("--check builds and copies nothing: use it alone or with --only")
     names = list(SOUNDS)
     if args.only:
         names = [n for n in args.only.split(",") if n]
         missing = [n for n in names if n not in SOUNDS]
         if missing:
             sys.exit("unknown sounds: %s" % ", ".join(missing))
+    if args.check:
+        sys.exit(check(names))
     os.makedirs(WAV_DIR, exist_ok=True)
     os.makedirs(OGG_DIR, exist_ok=True)
     t0 = time.time()
@@ -225,7 +294,12 @@ def main():
         cmd = [sys.executable, os.path.join(HERE, "verify.py")]
         if args.only:
             cmd += ["--only", args.only]
-        sys.exit(subprocess.call(cmd))
+        code = subprocess.call(cmd)
+        if code:
+            sys.exit(code)
+    if args.install:
+        written = install_files(OGG_DIR, INSTALL_DIR, [n + ".ogg" for n in names])
+        print("installed %d sounds in %s (%d changed)" % (len(names), INSTALL_DIR, len(written)))
 
 
 if __name__ == "__main__":
