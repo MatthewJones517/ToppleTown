@@ -1,0 +1,106 @@
+// Cartoon glass: a tinted see-through body whose silhouette edges turn
+// bright and opaque (fresnel), with a hard highlight that is not dimmed by
+// the transparency. Lit by the same toon ramp as the rest of the world.
+material {
+  name: "ToonGlass",
+  shading_model: lit,
+  blending: alpha,
+  culling: back,
+  depth_write: true,
+  parameters: [
+    { type: vec4, name: base_color, default: [0.3, 0.8, 0.6, 1.0] },
+    { type: float, name: glow, default: 0.0 },
+    { type: float, name: opacity, default: 0.38 },
+    { type: vec3, name: edge_color, default: [0.85, 1.0, 0.95] },
+    { type: float, name: edge_power, default: 2.2 },
+    { type: vec3, name: shadow_tint, default: [0.9, 0.92, 1.12] },
+    { type: float, name: terminator, default: 0.1 },
+    { type: float, name: softness, default: 0.06 },
+    { type: float, name: band2, default: 0.1 },
+    { type: vec3, name: rim_color, default: [1.0, 0.94, 0.8] },
+    { type: float, name: rim_strength, default: 0.3 },
+    { type: float, name: spec_strength, default: 0.0 },
+    { type: float, name: spec_size, default: 0.93 },
+    { type: float, name: metal, default: 0.0 },
+    { type: float, name: gloss, default: 0.0 },
+  ],
+}
+
+fragment {
+  float GlassEdge() {
+    float n_dot_v = max(dot(GetWorldNormal(), GetViewDirection()), 0.0);
+    return pow(1.0 - n_dot_v, material_params.edge_power);
+  }
+
+  void Surface(inout MaterialInputs material) {
+    float edge = GlassEdge();
+    vec3 albedo = material_params.base_color.rgb * GetVertexColor().rgb;
+    albedo = mix(albedo, material_params.edge_color, edge * 0.8);
+    float alpha = mix(material_params.opacity, 1.0, clamp(edge * 1.3, 0.0, 1.0));
+    material.base_color = vec4(albedo, alpha * GetVertexColor().a);
+    material.emissive = albedo * (material_params.glow + edge * 0.25);
+    material.roughness = 1.0;
+    material.metallic = 0.0;
+  }
+
+  // ---- Toon lighting. This block is duplicated in toon.fmat, toon_glass.fmat
+  // and ground.fmat (an .fmat can only #include engine shaders): keep in sync.
+
+  // Two-step diffuse ramp with a soft terminator. Returns 0 in shadow, 1 lit.
+  float ToonBand(float n_dot_l) {
+    float t = material_params.terminator;
+    float s = material_params.softness;
+    float core = smoothstep(t - s, t + s, n_dot_l);
+    float bright = smoothstep(0.62 - s, 0.62 + s, n_dot_l);
+    return core * mix(1.0 - material_params.band2, 1.0, bright);
+  }
+
+  LightTerms Light(MaterialInputs material, LightContext light) {
+    LightTerms terms;
+    float n_dot_l = dot(light.normal, light.light_vector);
+    float band = ToonBand(n_dot_l);
+    // The engine's sun radiance already carries its own hard "facing" term;
+    // the ramp replaces it, so rebuild the radiance from color and shadow.
+    highp vec3 radiance =
+        light.type < 0.5 ? light.color * light.shadow : light.radiance;
+    vec3 albedo = material.base_color.rgb;
+    terms.diffuse = albedo * radiance * (band * 0.31831);
+
+    // Rim light on the lit side, strongest at grazing view angles.
+    float n_dot_v = max(dot(light.normal, light.view), 0.0);
+    float rim = smoothstep(0.55, 0.85, 1.0 - n_dot_v) *
+                smoothstep(-0.15, 0.35, n_dot_l) * material_params.rim_strength;
+
+    // One hard-edged highlight blob instead of a physical lobe.
+    vec3 h = light.light_vector + light.view;
+    float h_len = max(length(h), 1e-4);
+    float n_dot_h = max(dot(light.normal, h / h_len), 0.0);
+    float spec = smoothstep(material_params.spec_size,
+                            material_params.spec_size + 0.012, n_dot_h) *
+                 material_params.spec_strength * step(0.0, n_dot_l);
+
+    terms.specular = radiance * 0.31831 *
+        (material_params.rim_color * mix(vec3(1.0), albedo, 0.4) * rim +
+         vec3(spec));
+    return terms;
+  }
+
+  // Three-tone "sky, horizon, ground" reflection for cartoon metal.
+  vec3 ToonMetalTone(vec3 normal) {
+    vec3 refl = reflect(-GetViewDirection(), normal);
+    float ground = smoothstep(-0.10, -0.04, refl.y);
+    float sky = smoothstep(0.30, 0.38, refl.y);
+    return mix(vec3(0.38), mix(vec3(1.55), vec3(0.85), sky), ground);
+  }
+
+  highp vec4 Composite(MaterialInputs material, LightingResult result) {
+    highp vec3 ambient = result.indirect_diffuse * material_params.shadow_tint;
+    highp vec3 color = result.direct_diffuse + ambient + result.emissive;
+    // The highlight and the sky reflection sit on top of the glass, so they
+    // are added after the transparency instead of being dimmed by it.
+    highp vec3 sheen = result.direct_specular +
+                       result.indirect_specular * material_params.gloss;
+    return vec4(color * result.alpha + sheen, result.alpha);
+  }
+  // ---- End of toon lighting.
+}

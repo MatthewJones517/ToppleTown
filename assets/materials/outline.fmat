@@ -1,0 +1,45 @@
+// Dark cartoon outline drawn as an inverted hull: the mesh again, front
+// faces culled, pushed outward along a smoothed normal by a width that grows
+// with distance so the line stays about the same thickness on screen.
+//
+// The smoothed normal comes from the custom vertex attribute outline_normal
+// (see lib/render/outline.dart); its length carries a miter factor so hard
+// corners stay closed. A mesh without the attribute falls back to its own
+// normal.
+material {
+  name: "Outline",
+  shading_model: unlit,
+  blending: opaque,
+  culling: front,
+  parameters: [
+    { type: vec4, name: color, default: [0.035, 0.02, 0.045, 1.0] },
+    { type: float, name: width, default: 0.0016 },
+    { type: float, name: min_width, default: 0.003 },
+    { type: float, name: max_width, default: 0.06 },
+  ],
+  attributes: [
+    { type: vec3, name: outline_normal },
+  ],
+}
+
+vertex {
+  void Vertex(inout VertexInputs vertex) {
+    mat3 basis = mat3(vertex.model_transform);
+    vec3 direction = basis * outline_normal;
+    float scale = max(length(basis[0]), 1e-6);
+    direction = dot(direction, direction) > 1e-10
+        ? direction / scale
+        : normalize(vertex.world_normal);
+    float distance_to_eye =
+        length(vertex.camera_position - vertex.world_position);
+    float width = clamp(distance_to_eye * material_params.width,
+                        material_params.min_width, material_params.max_width);
+    vertex.world_position += direction * width;
+  }
+}
+
+fragment {
+  void Surface(inout MaterialInputs material) {
+    material.base_color = material_params.color;
+  }
+}
