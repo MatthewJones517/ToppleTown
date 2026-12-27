@@ -24,14 +24,33 @@
 //                 @N  or  @N/PITCH   aim at villager N of the level (0 is
 //                                    the first in its spec); the pull is
 //                                    worked out so the rock lands on it.
+//                 p@N/POWER          the player's own gesture, made with
+//                 p@sling/POWER      real pointer events: press on villager
+//                 pXxY/POWER         N, on the slingshot, or at X, Y (shares
+//                                    of the view from its top left, as in
+//                                    p0.5x0.4), pull back to POWER, let go.
+//                                    The game works out the elevation. A
+//                                    POWER of 0 is a plain click, which
+//                                    moves the aim point and fires nothing.
+//                                    An optional /SLIDE drags sideways by
+//                                    that share of the view's width during
+//                                    the pull:  p@2/0.8/0.05
+//                 kKEYS/SECONDS      not a shot: hold some of the aim keys
+//                                    w, a, s, d for that long (kw/0.5), to
+//                                    move the aim point as a player would
+//                 wNOTCHES           not a shot: turn the mouse wheel, away
+//                                    from the player when positive (w3)
 //         OPTION  pull=SECONDS       how long the draw takes (default 0.9)
 //                 hold=SECONDS       how long it is held (default 0.4)
 //                 then=menu|restart  what to do after the last shot
 //                 pause=T            at scenario time T pause the game for
 //                                    1.5 s, then resume
-//                 input=pointer      draw with synthetic pointer events (a
-//                                    press mid-window and a drag) instead of
-//                                    calling the game, to test real input
+//                 input=pointer      make the @N shots with pointer events
+//                                    too (a press on the villager and a
+//                                    pull) instead of calling the game.
+//                                    Shots given as numbers are always made
+//                                    by calling the game: the gesture has
+//                                    no way to ask for an elevation.
 //
 //   --scenario=demo            the same as play:0:0/14/0.6:11/14/0.6:-12/14/0.55
 //   --scenario=stress          the stress wall with two canned shots, for
@@ -41,7 +60,8 @@
 //
 // Colons separate everything because `flutter run -a` splits arguments at
 // commas. With --capture-dir a play scenario also saves a frame at each key
-// moment of every shot, named shotN_1_pull, shotN_2_flight, shotN_3_impact,
+// moment of every shot, named shotN_0_aim (before the press, with the aim
+// marker at rest), shotN_1_pull, shotN_2_flight, shotN_3_impact,
 // shotN_4_collapse and shotN_5_rest (or shotN_5_result), next to any
 // --capture-at frames; with --exit-after-capture and no --capture-at it
 // quits when the scenario ends. Every step is logged as a "[scenario]"

@@ -679,7 +679,7 @@ class _Hint extends StatelessWidget {
                   ),
                   const SizedBox(width: 8),
                   Text(
-                    'Drag back and let go to fire. Scroll or W/S to aim higher.',
+                    'Press on what you want to hit, pull back, and let go.',
                     style: UiText.body(21, color: UiColors.ink, weight: 600),
                   ),
                 ],

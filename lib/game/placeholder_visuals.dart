@@ -237,6 +237,10 @@ class PlaceholderVisuals implements GameVisuals {
   TrajectoryVisual createTrajectory(Scene scene) =>
       _PlaceholderTrajectory(scene, _unitSphere, _dotMaterial);
 
+  @override
+  ReticleVisual createReticle(Scene scene) =>
+      _PlaceholderReticle(scene, _unitSphere, _dotMaterial);
+
   // ------------------------------------------------------------- effects
 
   void _puff(
@@ -566,6 +570,63 @@ class _PlaceholderSlingshot implements SlingshotVisual {
       vm.Vector4(z.x * length, z.y * length, z.z * length, 0),
       vm.Vector4(middle.x, middle.y, middle.z, 1),
     );
+  }
+}
+
+/// A plain ball on the aim point, smaller while it is out of reach, and a
+/// smaller one still under a hovering pointer.
+class _PlaceholderReticle implements ReticleVisual {
+  _PlaceholderReticle(Scene scene, Geometry sphere, Material material) {
+    _marker = Node(mesh: Mesh(sphere, material))..visible = false;
+    _ghost = Node(mesh: Mesh(sphere, material))..visible = false;
+    scene
+      ..add(_marker)
+      ..add(_ghost);
+  }
+
+  late final Node _marker;
+  late final Node _ghost;
+  final vm.Vector3 _scale = vm.Vector3.zero();
+
+  @override
+  void show(
+    vm.Vector3 position,
+    ReticleState state, {
+    required double size,
+    double pull = 0,
+  }) {
+    final width =
+        size *
+        switch (state) {
+          ReticleState.idle => 0.5,
+          ReticleState.locked => 0.5 + 0.3 * pull,
+          ReticleState.outOfReach => 0.25,
+        };
+    _marker
+      ..visible = true
+      ..localTransform = vm.Matrix4.compose(
+        position,
+        vm.Quaternion.identity(),
+        _scale..setValues(width, width, width),
+      );
+  }
+
+  @override
+  void hide() => _marker.visible = false;
+
+  @override
+  void showGhost(vm.Vector3? position, {double size = 1}) {
+    if (position == null) {
+      _ghost.visible = false;
+      return;
+    }
+    _ghost
+      ..visible = true
+      ..localTransform = vm.Matrix4.compose(
+        position,
+        vm.Quaternion.identity(),
+        _scale..setValues(size * 0.2, size * 0.2, size * 0.2),
+      );
   }
 }
 

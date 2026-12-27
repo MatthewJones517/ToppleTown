@@ -16,6 +16,7 @@ import 'package:flutter_scene_rapier/flutter_scene_rapier.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
 import '../dev/dev_args.dart';
+import 'aim.dart';
 import 'camera_director.dart';
 import 'camera_fixtures.dart';
 import 'contract/audio.dart';
@@ -73,8 +74,9 @@ class SlingshotGame implements GameController {
     return [...levels, fixture];
   }
 
-  /// R restarts, Escape toggles pause, W/S or Up/Down (and the mouse wheel)
-  /// raise and lower the sling. Set false if the UI handles keys itself.
+  /// R restarts; W/S or Up/Down (and the mouse wheel) raise and lower the
+  /// aim point, A/D or Left/Right move it sideways. Set false if the UI
+  /// handles keys itself.
   bool keyboardShortcuts;
 
   /// Completes when the scene is built and the game is in [GamePhase.menu].
@@ -107,6 +109,7 @@ class SlingshotGame implements GameController {
   );
   late final SlingshotVisual _slingshot;
   late final TrajectoryVisual _trajectory;
+  late final ReticleVisual _reticle;
   final vm.Vector3 _rest = Sling.defaultRest;
 
   bool _disposed = false;
@@ -117,23 +120,57 @@ class SlingshotGame implements GameController {
   bool _paused = false;
   Size _viewSize = const Size(1600, 900);
 
-  // Aim. The targets are what the input asks for; the shown values chase
-  // them and are what gets drawn and fired.
+  // Aim: point and pull. The player says where (the aim point, a place in
+  // the world) and how hard (the pull); heading and elevation are solved
+  // from those two every frame (Sling.solve). A press puts the aim point
+  // under the pointer, dragging down from there draws the sling, dragging
+  // sideways slides the aim point, and letting go fires.
   bool _pulling = false;
   int? _pointer;
   Offset _pressAt = Offset.zero;
+
+  /// True once the pointer has moved since the press: a press and release
+  /// on the spot never fires.
+  bool _dragged = false;
+
+  /// The sideways slide of this drag: how far it has been applied (pixels
+  /// past the dead zone) and the world step per pixel, fixed at the press
+  /// so that the camera's own movement cannot feed back into it.
+  double _slid = 0;
+  double _slideX = 0;
+  double _slideZ = 0;
+
+  /// Where the shot is aimed. Stays put from rock to rock and when a pull
+  /// is cancelled; a new level puts it on the front of the structure.
+  final vm.Vector3 _aimPoint = vm.Vector3(0, 2, -24);
+  final AimSolution _solution = AimSolution();
+  final AimPicker _picker = AimPicker();
+  final vm.Vector3 _ray = vm.Vector3.zero();
+
+  /// Where the mouse is hovering with no button down, if anywhere.
+  Offset? _hover;
+
+  /// Wheel travel (meters of aim height) not yet applied; it is fed in over
+  /// a few frames so a notch glides instead of jumping.
+  double _wheel = 0;
+
+  /// True while a scripted shot gives heading and elevation directly
+  /// ([setAim]) instead of an aim point.
+  bool _manualAim = false;
   double _yawTarget = 0;
-  double _powerTarget = 0;
   double _pitchTarget = Tuning.defaultPitchDeg;
+
+  // The pull the input asks for, and the shown values (what is drawn and
+  // fired): the pull chases its target, the rest follows from the solver.
+  double _powerTarget = 0;
   double _yaw = 0;
   double _power = 0;
   double _pitch = Tuning.defaultPitchDeg;
   double _publishedPull = 0;
+  bool _stretchHeard = false;
   bool _trajectoryShown = false;
-
-  /// Seconds left of the arc shown after the elevation was changed with no
-  /// pull in progress, so the wheel and the keys visibly do something.
-  double _pitchHint = 0;
+  bool _reticleShown = false;
+  bool _ghostShown = false;
   final List<vm.Vector3> _preview = List.generate(
     Tuning.previewPoints,
     (_) => vm.Vector3.zero(),
@@ -196,6 +233,7 @@ class SlingshotGame implements GameController {
     // A fresh copy of the level makes a tidy backdrop.
     sim.loadLevel(levelSpecs[_levelIndex], index: _levelIndex);
     _slingshot.reset();
+    _hideReticle();
     director
       ..clearAction()
       ..spotlight = null
@@ -244,22 +282,46 @@ class SlingshotGame implements GameController {
   /// The aim currently drawn (and fired on release).
   SlingAim get aim => SlingAim(yawDeg: _yaw, pitchDeg: _pitch, power: _power);
 
+  /// The point the player is aiming at.
+  vm.Vector3 get aimPoint => _aimPoint;
+
+  /// Whether the arc drawn for the current pull passes through [aimPoint].
+  AimReach get aimReach => _solution.reach;
+
   /// True when a pull may begin.
   bool get canAim => _phase == GamePhase.aiming && !_paused && !_disposed;
 
-  /// Starts a pull as if the player had pressed. Pointer input and scripted
-  /// scenarios both go through these four.
+  /// Where the pouch rests on screen, in logical pixels of the view (for
+  /// scripted input that grabs the sling), or null when it is out of view.
+  Offset? get slingScreenPosition => projectToScreen(_rest);
+
+  /// Starts a pull as if the player had pressed, aimed at [aimPoint].
+  /// Pointer input and scripted scenarios both go through these four.
   bool beginPull() {
     if (!canAim || _pulling) return false;
     _pulling = true;
-    _yawTarget = 0;
+    _manualAim = false;
+    _stretchHeard = false;
     _powerTarget = 0;
-    audio.play(Sfx.slingStretch, volume: 0.8);
+    _power = 0;
     return true;
   }
 
-  /// Moves the pull. Yaw and power are clamped; a null leaves that value.
+  /// Moves the pull; a null leaves that value. [power] alone keeps the
+  /// player's kind of aim: the arc through [aimPoint] for that pull. Giving
+  /// [yawDeg] or [pitchDeg] switches this pull to a hand-set heading and
+  /// elevation (clamped), which is how recorded shots are replayed.
   void setAim({double? yawDeg, double? pitchDeg, double? power}) {
+    if ((yawDeg != null || pitchDeg != null) && !_manualAim) {
+      _manualAim = true;
+      _yaw = 0;
+      _yawTarget = 0;
+      _pitchTarget = Tuning.defaultPitchDeg;
+      _pitch = (pitchDeg ?? _pitchTarget).clamp(
+        Tuning.minPitchDeg,
+        Tuning.maxPitchDeg,
+      );
+    }
     if (yawDeg != null) {
       _yawTarget = yawDeg.clamp(-Tuning.maxYawDeg, Tuning.maxYawDeg);
     }
@@ -293,12 +355,14 @@ class SlingshotGame implements GameController {
     }
     _slingshot.release();
     _hideTrajectory();
+    _hideReticle();
     audio.play(
       Sfx.slingRelease,
       volume: 0.6 + 0.4 * shot.power,
       pitch: 0.9 + 0.25 * shot.power,
     );
     if (rockNode != null) visuals.rockLaunched(rockNode);
+    _manualAim = false;
     _powerTarget = 0;
     _power = 0;
     _publish();
@@ -350,6 +414,8 @@ class SlingshotGame implements GameController {
       director.slingRest.setFrom(_rest);
       _trajectory = visuals.createTrajectory(scene);
       _trajectory.hide();
+      _reticle = visuals.createReticle(scene);
+      _reticle.hide();
       _setProgress(0.9);
 
       try {
@@ -419,6 +485,7 @@ class SlingshotGame implements GameController {
       ..spotlight = null
       ..setMode(CameraMode.menu)
       ..setMode(CameraMode.intro);
+    if (!retry) _placeAimPoint(spec);
     _setPhase(GamePhase.intro);
     debugPrint('[game] level $index "${spec.name}" started');
   }
@@ -494,14 +561,13 @@ class SlingshotGame implements GameController {
   void _enterAiming() {
     _pulling = false;
     _pointer = null;
+    _manualAim = false;
     _power = 0;
     _powerTarget = 0;
-    _yaw = 0;
-    _yawTarget = 0;
+    _wheel = 0;
     sim.loadRock(_rest);
     _slingshot.reset();
     _hideTrajectory();
-    _pitchHint = 0;
     _hasImpact = false;
     director
       ..aimYawDeg = 0
@@ -526,13 +592,10 @@ class SlingshotGame implements GameController {
     final wasPulling = _pulling;
     _pulling = false;
     _pointer = null;
+    _manualAim = false;
     _powerTarget = 0;
-    _yawTarget = 0;
     _power = 0;
-    _yaw = 0;
-    _pitchHint = 0;
     director
-      ..aimYawDeg = 0
       ..pull = 0
       ..pouch = null;
     if (!_sceneReady.value) return;
@@ -550,34 +613,184 @@ class SlingshotGame implements GameController {
     _trajectory.hide();
   }
 
+  void _hideReticle() {
+    if (_reticleShown) {
+      _reticleShown = false;
+      _reticle.hide();
+    }
+    if (_ghostShown) {
+      _ghostShown = false;
+      _reticle.showGhost(null);
+    }
+  }
+
+  /// Starts a level with the aim on the front of the structure: the first
+  /// thing on the line from the pouch to the level's focus, or the focus.
+  void _placeAimPoint(LevelSpec spec) {
+    _aimPoint.setFrom(spec.focus);
+    _ray
+      ..setFrom(spec.focus)
+      ..sub(_rest);
+    final reach = _ray.normalize();
+    if (reach > 1e-3 &&
+        _picker.pick(sim, _rest, _rest, _ray) &&
+        (_picker.kind == AimPickKind.block ||
+            _picker.kind == AimPickKind.villager ||
+            _picker.kind == AimPickKind.cliff) &&
+        _picker.point.distanceTo(_rest) < reach) {
+      _aimPoint.setFrom(_picker.point);
+    }
+    _keepAimPointInRange();
+  }
+
+  /// Keeps the aim point where the sling can turn to and the player can
+  /// see it: downrange, inside the heading limits, between the ground and
+  /// some way above the level.
+  void _keepAimPointInRange() {
+    final p = _aimPoint;
+    if (_rest.z - p.z < Tuning.aimMinRange) p.z = _rest.z - Tuning.aimMinRange;
+    final side =
+        (_rest.z - p.z) * math.tan(Tuning.maxYawDeg * math.pi / 180) * 0.999;
+    p.x = p.x.clamp(_rest.x - side, _rest.x + side);
+    p.y = p.y.clamp(
+      0.1,
+      math.max(director.contentMax.y, director.focus.y) +
+          Tuning.aimHeadroomAbove,
+    );
+  }
+
+  /// Width in meters of something at [at] that should span [share] of the
+  /// view's height.
+  double _sizeOnScreen(vm.Vector3 at, double share) =>
+      2 *
+      at.distanceTo(director.eye) *
+      math.tan(director.fovDeg * math.pi / 360) *
+      share;
+
+  /// What is under the view position [at], into [_picker]. False when
+  /// that is no place to aim at.
+  bool _pickAt(Offset at) {
+    final width = _viewSize.width;
+    final height = _viewSize.height;
+    if (width <= 0 || height <= 0) return false;
+    if (!director.ray(at.dx / width * 2 - 1, 1 - at.dy / height * 2, _ray)) {
+      return false;
+    }
+    return _picker.pick(sim, _rest, director.eye, _ray);
+  }
+
+  /// Whether the view position [at] is on or near the slingshot: the
+  /// column under its fork, one and a half forks wide, from a little above
+  /// the prong tips to the bottom of the view.
+  bool _onSling(Offset at) {
+    final width = _viewSize.width;
+    final height = _viewSize.height;
+    if (!director.project(_slingshot.tipLeft, _screen)) return false;
+    final leftX = _screen.x;
+    final leftY = _screen.y;
+    if (!director.project(_slingshot.tipRight, _screen)) return false;
+    final span = (_screen.x - leftX).abs() * 0.5 * width;
+    final middle = ((_screen.x + leftX) * 0.25 + 0.5) * width;
+    final top = (0.5 - math.max(_screen.y, leftY) * 0.5) * height;
+    return (at.dx - middle).abs() <= span * 0.75 && at.dy >= top - span * 0.12;
+  }
+
+  /// Decides what a press at [at] means. Returns true when it moved the aim
+  /// point there; false when it is a grab of the sling as it is aimed (a
+  /// press on the slingshot, or on nothing that can be aimed at).
+  bool _aimAtPress(Offset at) {
+    final picked = _pickAt(at);
+    if (!picked) return false;
+    final solid =
+        _picker.kind == AimPickKind.block ||
+        _picker.kind == AimPickKind.villager;
+    // The camera keeps targets clear of the slingshot, but if one does show
+    // through the fork, pressing it still means that target.
+    if (!solid && _onSling(at)) return false;
+    _aimPoint.setFrom(_picker.point);
+    _keepAimPointInRange();
+    return true;
+  }
+
+  /// Works out heading and elevation for the aim point and [power].
+  void _solve(double power) {
+    Sling.solve(_aimPoint, power, rest: _rest, into: _solution);
+  }
+
   void _updateAim(double dt) {
-    final k = 1 - math.exp(-16 * dt);
-    _pitch += (_pitchTarget - _pitch) * k;
-    if (!_pulling) {
-      _updatePitchHint(dt);
-      return;
-    }
     if (!canAim) {
-      _cancelPull();
+      if (_pulling) _cancelPull();
+      _hideReticle();
       return;
     }
-    _yaw += (_yawTarget - _yaw) * k;
+    final k = 1 - math.exp(-18 * dt);
+    if (!_manualAim) _nudgeAimPoint(dt);
+
+    if (!_pulling) {
+      // At rest the marker says whether a full pull could get there at all.
+      _solve(1);
+      _showReticle(
+        _solution.reach == AimReach.short
+            ? ReticleState.outOfReach
+            : ReticleState.idle,
+        0,
+      );
+      _updateGhost();
+      return;
+    }
+
     _power += (_powerTarget - _power) * k;
+    if (_manualAim) {
+      _yaw += (_yawTarget - _yaw) * k;
+      _pitch += (_pitchTarget - _pitch) * k;
+    } else {
+      _solve(_power);
+      _yaw = _solution.yawDeg;
+      _pitch = _solution.pitchDeg;
+    }
+    if (!_stretchHeard && _power > 0.05) {
+      _stretchHeard = true;
+      audio.play(Sfx.slingStretch, volume: 0.8);
+    }
     final shot = aim;
     final pouch = Sling.pouchPosition(_rest, shot);
     sim.moveLoadedRock(pouch);
     _slingshot.setPull(pouch);
-    if (_power >= Tuning.cancelPull) {
+    final drawn = _power >= Tuning.cancelPull;
+    if (drawn) {
+      final velocity = Sling.velocity(shot);
+      // All the way: to the aim point when the arc passes through it, or
+      // down to the ground when the rock falls short.
+      final seconds = _manualAim
+          ? Sling.timeToHeight(pouch.y, velocity.y, rockRadius)
+          : _solution.flightSeconds;
       Sling.trajectory(
         pouch,
-        Sling.velocity(shot),
-        Tuning.previewSeconds / (Tuning.previewPoints - 1),
+        velocity,
+        math.min(seconds, Tuning.previewMaxSeconds) /
+            (Tuning.previewPoints - 1),
         _preview,
       );
       _trajectory.show(_preview);
       _trajectoryShown = true;
     } else {
       _hideTrajectory();
+    }
+    if (_manualAim) {
+      _hideReticle();
+    } else {
+      _showReticle(
+        !drawn
+            ? ReticleState.idle
+            : (_solution.onTarget
+                  ? ReticleState.locked
+                  : ReticleState.outOfReach),
+        _power,
+      );
+      if (_ghostShown) {
+        _ghostShown = false;
+        _reticle.showGhost(null);
+      }
     }
     director
       ..aimYawDeg = _yaw
@@ -586,30 +799,78 @@ class SlingshotGame implements GameController {
     if ((_power - _publishedPull).abs() > 0.004) _publish();
   }
 
-  /// Raises or lowers the sling by [degrees].
-  void _tilt(double degrees) {
-    setAim(pitchDeg: _pitchTarget + degrees);
-    if (!_pulling) _pitchHint = Tuning.pitchHintSeconds;
+  void _showReticle(ReticleState state, double pull) {
+    _reticleShown = true;
+    _reticle.show(
+      _aimPoint,
+      state,
+      size: _sizeOnScreen(_aimPoint, Tuning.reticleScreenFraction),
+      pull: pull,
+    );
   }
 
-  /// With no pull in progress a change of elevation would be invisible, so
-  /// the arc of a middling shot is shown for a moment.
-  void _updatePitchHint(double dt) {
-    if (_pitchHint <= 0) return;
-    _pitchHint -= dt;
-    if (_pitchHint <= 0 || !canAim) {
-      _pitchHint = 0;
-      _hideTrajectory();
-      return;
+  /// The faint marker under a hovering mouse: where a press would put the
+  /// aim point. Nothing over the slingshot, or where the aim already is.
+  void _updateGhost() {
+    final hover = _hover;
+    var show = false;
+    if (hover != null && _pickAt(hover)) {
+      final solid =
+          _picker.kind == AimPickKind.block ||
+          _picker.kind == AimPickKind.villager;
+      show =
+          (solid || !_onSling(hover)) &&
+          _picker.point.distanceToSquared(_aimPoint) > 0.04;
     }
-    Sling.trajectory(
-      _rest,
-      Sling.velocity(SlingAim(pitchDeg: _pitch, power: Tuning.pitchHintPower)),
-      Tuning.previewSeconds / (Tuning.previewPoints - 1),
-      _preview,
-    );
-    _trajectory.show(_preview);
-    _trajectoryShown = true;
+    if (show) {
+      _ghostShown = true;
+      _reticle.showGhost(
+        _picker.point,
+        size: _sizeOnScreen(_picker.point, Tuning.reticleScreenFraction),
+      );
+    } else if (_ghostShown) {
+      _ghostShown = false;
+      _reticle.showGhost(null);
+    }
+  }
+
+  static bool _held(LogicalKeyboardKey a, LogicalKeyboardKey b) =>
+      HardwareKeyboard.instance.isLogicalKeyPressed(a) ||
+      HardwareKeyboard.instance.isLogicalKeyPressed(b);
+
+  /// The optional fine controls: held keys move the aim point at a steady
+  /// speed every frame (not on the keyboard's repeat), and the wheel's
+  /// notches are fed in smoothly.
+  void _nudgeAimPoint(double dt) {
+    var moved = false;
+    if (_wheel != 0) {
+      final step = _wheel.abs() < 0.004
+          ? _wheel
+          : _wheel * (1 - math.exp(-14 * dt));
+      _wheel -= step;
+      _aimPoint.y += step;
+      moved = true;
+    }
+    if (keyboardShortcuts) {
+      var up = 0.0;
+      var right = 0.0;
+      if (_held(LogicalKeyboardKey.keyW, LogicalKeyboardKey.arrowUp)) up += 1;
+      if (_held(LogicalKeyboardKey.keyS, LogicalKeyboardKey.arrowDown)) up -= 1;
+      if (_held(LogicalKeyboardKey.keyD, LogicalKeyboardKey.arrowRight)) {
+        right += 1;
+      }
+      if (_held(LogicalKeyboardKey.keyA, LogicalKeyboardKey.arrowLeft)) {
+        right -= 1;
+      }
+      if (up != 0 || right != 0) {
+        final step = Tuning.aimNudgeSpeed * dt;
+        _aimPoint
+          ..x += right * step
+          ..y += up * step;
+        moved = true;
+      }
+    }
+    if (moved) _keepAimPointInRange();
   }
 
   // ------------------------------------------------- what the camera frames
@@ -764,30 +1025,85 @@ class SlingshotGame implements GameController {
 
   void _pointerDown(PointerDownEvent event) {
     if (_pointer != null || event.buttons & kSecondaryMouseButton != 0) return;
+    if (event.kind == PointerDeviceKind.mouse &&
+        event.buttons & kPrimaryMouseButton == 0) {
+      return;
+    }
+    if (!canAim || _pulling) return;
+    final at = event.localPosition;
+    // A press on the scene puts the aim point there first; a press on the
+    // slingshot grabs it as it is aimed. Either way the pull starts here.
+    _aimAtPress(at);
     if (!beginPull()) return;
     _pointer = event.pointer;
-    _pressAt = event.localPosition;
+    _pressAt = at;
+    _dragged = false;
+    _hover = null;
+    // The sideways slide: one pixel of pointer is one pixel of aim point
+    // at its distance, along the camera's right, as the camera stands now.
+    _slid = 0;
+    _slideX = 0;
+    _slideZ = 0;
+    final width = _viewSize.width;
+    if (width > 0 && director.ray(0, 0, _ray) && (_ray.x != 0 || _ray.z != 0)) {
+      final toAim = _aimPoint - director.eye;
+      final depth = toAim.dot(_ray);
+      final flat = math.sqrt(_ray.x * _ray.x + _ray.z * _ray.z);
+      final perPixel =
+          2 *
+          depth *
+          math.tan(director.fovDeg * math.pi / 360) *
+          director.aspect /
+          width;
+      _slideX = -_ray.z / flat * perPixel;
+      _slideZ = _ray.x / flat * perPixel;
+    }
+    _dragTo(at);
+  }
+
+  /// Takes the pull and the sideways slide from the pointer at [at].
+  void _dragTo(Offset at) {
+    final height = _viewSize.height;
+    if ((at - _pressAt).distanceSquared > 9) _dragged = true;
+    _powerTarget = PullRule.power(_pressAt.dy, at.dy, height);
+    // Sideways only past a dead zone, so a straight pull stays on what was
+    // pressed; from its edge the aim point follows the pointer.
+    final dead = height * Tuning.slideDeadFraction;
+    final dx = at.dx - _pressAt.dx;
+    final slide = dx.abs() <= dead ? 0.0 : dx - dead * dx.sign;
+    if (slide != _slid) {
+      final step = slide - _slid;
+      _slid = slide;
+      _aimPoint
+        ..x += _slideX * step
+        ..z += _slideZ * step;
+      _keepAimPointInRange();
+    }
   }
 
   void _pointerMove(PointerMoveEvent event) {
     if (event.pointer != _pointer || !_pulling) return;
-    final delta = event.localPosition - _pressAt;
-    // Drag down (or back) to draw; drag sideways to swing the shot the
-    // other way, as the pouch of a real sling would.
-    setAim(
-      power: delta.dy / (_viewSize.height * Tuning.pullScreenFraction),
-      yawDeg:
-          -delta.dx /
-          (_viewSize.width * Tuning.yawScreenFraction) *
-          Tuning.maxYawDeg,
-    );
+    _dragTo(event.localPosition);
   }
 
   void _pointerUp(PointerUpEvent event) {
     if (event.pointer != _pointer) return;
+    if (event.kind == PointerDeviceKind.mouse) _hover = event.localPosition;
+    if (!_pulling) {
+      _pointer = null;
+      return;
+    }
+    _dragTo(event.localPosition);
+    if (!_dragged) {
+      // A plain click: the aim point has moved, nothing is fired.
+      _cancelPull();
+      return;
+    }
     // Fire what the player set, not where the smoothing has got to.
-    _yaw = _yawTarget;
     _power = _powerTarget;
+    _solve(_power);
+    _yaw = _solution.yawDeg;
+    _pitch = _solution.pitchDeg;
     releasePull();
   }
 
@@ -795,14 +1111,34 @@ class SlingshotGame implements GameController {
     if (event.pointer == _pointer) _cancelPull();
   }
 
+  void _pointerHover(PointerHoverEvent event) {
+    _hover = event.localPosition;
+  }
+
+  void _pointerExit(PointerExitEvent event) {
+    _hover = null;
+  }
+
   void _pointerSignal(PointerSignalEvent event) {
     if (event is! PointerScrollEvent || !keyboardShortcuts) return;
-    if (_phase != GamePhase.aiming || _paused) return;
+    if (!canAim || _manualAim) return;
     // One notch of a wheel is 100; a trackpad sends many small steps. A
     // free-spinning wheel can send a burst in one event, which is capped.
+    // Rolling away from the player raises the aim point.
     final notches = (event.scrollDelta.dy / 100).clamp(-2.0, 2.0);
-    _tilt(-notches * Tuning.pitchPerWheelNotchDeg);
+    _wheel = (_wheel - notches * Tuning.aimWheelStep).clamp(-3.0, 3.0);
   }
+
+  static final Set<LogicalKeyboardKey> _aimKeys = {
+    LogicalKeyboardKey.keyW,
+    LogicalKeyboardKey.keyA,
+    LogicalKeyboardKey.keyS,
+    LogicalKeyboardKey.keyD,
+    LogicalKeyboardKey.arrowUp,
+    LogicalKeyboardKey.arrowDown,
+    LogicalKeyboardKey.arrowLeft,
+    LogicalKeyboardKey.arrowRight,
+  };
 
   bool _onKey(KeyEvent event) {
     if (!keyboardShortcuts || _disposed || event is KeyUpEvent) return false;
@@ -814,18 +1150,9 @@ class SlingshotGame implements GameController {
       }
       // Escape (pause) is handled by the interface in lib/ui.
     }
-    if (_phase == GamePhase.aiming && !_paused) {
-      if (key == LogicalKeyboardKey.keyW || key == LogicalKeyboardKey.arrowUp) {
-        _tilt(Tuning.pitchPerKeyDeg);
-        return true;
-      }
-      if (key == LogicalKeyboardKey.keyS ||
-          key == LogicalKeyboardKey.arrowDown) {
-        _tilt(-Tuning.pitchPerKeyDeg);
-        return true;
-      }
-    }
-    return false;
+    // The aim keys are only claimed here; they are read once per frame
+    // while held (see _nudgeAimPoint), which is what makes them smooth.
+    return canAim && _aimKeys.contains(key);
   }
 
   // ----------------------------------------------------------- frame loop
@@ -957,14 +1284,19 @@ class _GameView extends StatelessWidget {
           valueListenable: game._sceneReady,
           builder: (context, ready, _) {
             if (!ready) return const SizedBox.expand();
-            return Listener(
-              behavior: HitTestBehavior.opaque,
-              onPointerDown: game._pointerDown,
-              onPointerMove: game._pointerMove,
-              onPointerUp: game._pointerUp,
-              onPointerCancel: game._pointerCancel,
-              onPointerSignal: game._pointerSignal,
-              child: SceneView(game.scene, onTick: game._onTick),
+            return MouseRegion(
+              opaque: false,
+              onHover: game._pointerHover,
+              onExit: game._pointerExit,
+              child: Listener(
+                behavior: HitTestBehavior.opaque,
+                onPointerDown: game._pointerDown,
+                onPointerMove: game._pointerMove,
+                onPointerUp: game._pointerUp,
+                onPointerCancel: game._pointerCancel,
+                onPointerSignal: game._pointerSignal,
+                child: SceneView(game.scene, onTick: game._onTick),
+              ),
             );
           },
         );

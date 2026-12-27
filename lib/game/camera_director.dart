@@ -537,6 +537,48 @@ class CameraDirector {
     return true;
   }
 
+  /// The other way round: the direction (unit length, into [out]) of the
+  /// ray from [eye] through the point of the frame at ([x], [y]), both from
+  /// -1 to 1 as in [projectWith].
+  static bool rayWith(
+    vm.Vector3 eye,
+    vm.Vector3 target,
+    double fovDeg,
+    double aspect,
+    double x,
+    double y,
+    vm.Vector3 out,
+  ) {
+    var fx = target.x - eye.x;
+    var fy = target.y - eye.y;
+    var fz = target.z - eye.z;
+    final fl = math.sqrt(fx * fx + fy * fy + fz * fz);
+    if (fl < 1e-6) return false;
+    fx /= fl;
+    fy /= fl;
+    fz /= fl;
+    var rx = -fz;
+    var rz = fx;
+    final rl = math.sqrt(rx * rx + rz * rz);
+    if (rl < 1e-6) return false;
+    rx /= rl;
+    rz /= rl;
+    final ux = -rz * fy;
+    final uy = rz * fx - rx * fz;
+    final uz = rx * fy;
+    final t = math.tan(fovDeg * math.pi / 360);
+    final sx = x * t * aspect;
+    final sy = y * t;
+    out
+      ..setValues(fx + rx * sx + ux * sy, fy + uy * sy, fz + rz * sx + uz * sy)
+      ..normalize();
+    return true;
+  }
+
+  /// The ray through ([x], [y]) of the current pose.
+  bool ray(double x, double y, vm.Vector3 out) =>
+      rayWith(eye, target, fovDeg, _aspect, x, y, out);
+
   // ----------------------------------------------------------------- math
 
   static void _ease(vm.Vector3 value, vm.Vector3 goal, double rate, double dt) {
