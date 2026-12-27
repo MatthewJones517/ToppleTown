@@ -116,9 +116,9 @@ import 'ui/widgets/motion.dart' show MovingScale;
 //                 counts and encode times every two seconds
 //   --gpu-frames=N  override Scene.maxGpuFramesInFlight (see where the game
 //                 sets it in lib/game/slingshot_game.dart), to measure it
-//   --layer-scale  draw cards, panels and popups that are changing size as
-//                 a stretched picture (MovingScale in
-//                 lib/ui/widgets/motion.dart), to measure it and look at it
+//   --no-layer-scale  draw cards, panels and popups that are changing size
+//                 afresh every frame instead of as a stretched picture
+//                 (MovingScale in lib/ui/widgets/motion.dart), to compare
 //
 // With --frame-stats (lib/dev/frame_stats.dart) every frame is tagged with
 // the game phase and every sound call is timed, and the report is written
@@ -237,7 +237,7 @@ class _ToppleTownAppState extends State<ToppleTownApp> {
         final frames = int.tryParse(arg.substring('--gpu-frames='.length));
         if (frames != null) game.scene.maxGpuFramesInFlight = frames;
       }
-      if (arg == '--layer-scale') MovingScale.throughLayer = true;
+      if (arg == '--no-layer-scale') MovingScale.throughLayer = false;
     }
     game
       ..devTimeScale = args.timeScale

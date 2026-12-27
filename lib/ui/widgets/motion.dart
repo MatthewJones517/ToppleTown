@@ -13,10 +13,11 @@ import 'package:flutter/widgets.dart';
 /// [throughLayer] such a child is drawn once at its resting size and that
 /// picture is stretched instead. The picture is a little softer than fresh
 /// letters while it is larger than its resting size (the overshoot of a
-/// pop), so this is off unless asked for (--layer-scale) and is here to be
-/// measured and looked at.
+/// pop); side by side the two could not be told apart, and it halves the
+/// late frames when a card or panel pops, so it is on. --no-layer-scale
+/// turns it off to measure or compare.
 abstract final class MovingScale {
-  static bool throughLayer = false;
+  static bool throughLayer = true;
 
   /// [child] at [scale]; at rest (a scale of 1) always drawn directly.
   static Widget of({
