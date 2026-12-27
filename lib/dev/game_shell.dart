@@ -141,8 +141,9 @@ class _GameShellState extends State<GameShell> {
           child: ValueListenableBuilder<HudState>(
             valueListenable: game.hud,
             builder: (context, hud, _) {
-              if (hud.phase == GamePhase.loading)
+              if (hud.phase == GamePhase.loading) {
                 return const SizedBox.shrink();
+              }
               return Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [

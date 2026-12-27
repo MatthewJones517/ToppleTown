@@ -91,8 +91,9 @@ class Scenario {
 
   static Scenario parse(String text) {
     final tokens = text.split(':').where((t) => t.isNotEmpty).toList();
-    if (tokens.isEmpty || tokens.first == 'menu')
+    if (tokens.isEmpty || tokens.first == 'menu') {
       return const Scenario(name: 'menu');
+    }
     var name = tokens.first;
     String? level;
     var rest = tokens.sublist(1);
@@ -104,8 +105,9 @@ class Scenario {
       case 'stress':
         name = 'play';
         level = 'stress';
-        if (rest.every((t) => t.contains('=')))
+        if (rest.every((t) => t.contains('='))) {
           rest = ['0/12/0.9', '-8/16/0.8', ...rest];
+        }
       case 'level':
       case 'play':
         level = rest.isEmpty ? '0' : rest.first;
