@@ -64,9 +64,9 @@ import 'game/contract/audio.dart';
 import 'game/contract/hud.dart';
 import 'game/contract/visuals.dart';
 import 'game/levels.dart';
-import 'game/placeholder_visuals.dart';
 import 'game/scenario.dart';
 import 'game/slingshot_game.dart';
+import 'render/stylized_visuals.dart';
 import 'ui/app.dart' as ui;
 
 // The pieces the game is assembled from.
@@ -79,7 +79,7 @@ import 'ui/app.dart' as ui;
 //   --sound       force sound on even in a capture run
 
 /// How the game looks.
-GameVisuals createVisuals() => PlaceholderVisuals();
+GameVisuals createVisuals() => StylizedVisuals();
 
 /// How the game sounds. The same [ui.MuteGate] goes to the game and to the
 /// interface, so the menu's mute button silences both.
