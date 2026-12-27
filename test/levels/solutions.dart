@@ -50,17 +50,19 @@ final Map<String, LevelSolutions> solutions = {
 
   'keep': LevelSolutions(
     // The lookout, the king's tower, the jester on his diving board, the
-    // farmer in the hut, the knight in the gate. Clears in 10 of 24
-    // variants.
+    // farmer in the hut, the knight in the gate, and one more for the guard
+    // tower at the back. The three-star threshold is six rocks: the first
+    // five alone cleared in under half the variants, and stopped clearing
+    // once the slingshot was handed back sooner between rocks.
     threeStar: [
       _aim(18.02, 20, 0.429),
       _aim(-1.42, 20, 0.848),
       _aim(9.18, 20, 0.751),
       _aim(-15.67, 20, 0.415),
       _aim(0, 20, 0.639),
+      _aim(-3.85, 20, 0.782),
     ],
-    // The same and one more for the guard tower at the back. Clears in 24
-    // of 24 variants.
+    // The same six. Cleared in 24 of 24 variants when recorded.
     reliable: [
       _aim(18.02, 20, 0.429),
       _aim(-1.42, 20, 0.848),
