@@ -150,7 +150,15 @@ const Map<String, ToonRecipe> _recipes = {
     glow: 0.12,
     band2: 0.05,
   ),
-  'mat_glass_shine': ToonRecipe(glow: 0.55, rim: 0.0, band2: 0.0, outlined: false),
+  // The glint streaks float 4 mm over the pane: too close for the depth
+  // buffer at structure distance, so they get a layer of their own.
+  'mat_glass_shine': ToonRecipe(
+    glow: 0.55,
+    rim: 0.0,
+    band2: 0.0,
+    outlined: false,
+    depthLayer: 1,
+  ),
   'mat_gold': ToonRecipe(
     metal: 1.0,
     spec: 3.0,
@@ -163,7 +171,8 @@ const Map<String, ToonRecipe> _recipes = {
   ),
   'mat_gem_red': ToonRecipe(spec: 3.0, specSize: 0.94, glow: 0.35, rim: 0.6),
   'mat_gem_blue': ToonRecipe(spec: 3.0, specSize: 0.94, glow: 0.35, rim: 0.6),
-  'mat_tnt_text': ToonRecipe(glow: 0.25, rim: 0.0),
+  // Lettering lies on the crate's faces.
+  'mat_tnt_text': ToonRecipe(glow: 0.25, rim: 0.0, depthLayer: 1),
   'mat_window': ToonRecipe(glow: 1.2, rim: 0.0, band2: 0.0),
   'mat_cloud': ToonRecipe(
     terminator: -0.35,
@@ -186,7 +195,9 @@ const Map<String, ToonRecipe> _recipes = {
   ),
   'mat_fur': ToonRecipe(softness: 0.2, rim: 0.4, band2: 0.05),
   'mat_straw': ToonRecipe(softness: 0.12, rim: 0.35, rimColor: [1.0, 0.95, 0.6]),
-  'mat_sail': _cloth,
+  // The windmill's sail cloth shares a plane with its wooden lattice; the
+  // lattice belongs on top.
+  'mat_sail': ToonRecipe(softness: 0.09, rim: 0.22, depthLayer: -1),
   'mat_plaster': ToonRecipe(softness: 0.08, rim: 0.2),
 };
 

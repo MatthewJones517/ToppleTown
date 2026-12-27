@@ -1,0 +1,33 @@
+// Additive flash: explosion and impact flashes.
+//
+// Unlit and bright (values above 1 feed the bloom). The color is the
+// material's color times the instance color; "core" brightens the part of
+// the shape facing the eye and "edge_fade" makes its rim transparent, which
+// turns a plain sphere into a soft glowing blob.
+//
+// fx_glow.fmat, fx_glow_alpha.fmat and fx_glow_add.fmat differ only in
+// their blending: keep the bodies in sync.
+material {
+  name: "FxGlowAdd",
+  shading_model: unlit,
+  blending: additive,
+  culling: none,
+  parameters: [
+    { type: vec4, name: color, default: [1.0, 1.0, 1.0, 1.0] },
+    { type: float, name: intensity, default: 1.0 },
+    { type: float, name: core, default: 0.0 },
+    { type: float, name: edge_fade, default: 0.0 },
+  ],
+}
+
+fragment {
+  void Surface(inout MaterialInputs material) {
+    vec4 tint = material_params.color * GetVertexColor();
+    float facing = abs(dot(GetWorldNormal(), GetViewDirection()));
+    float glow = 1.0 + material_params.core * facing * facing;
+    float alpha = tint.a * mix(1.0, smoothstep(0.0, 0.75, facing),
+                               material_params.edge_fade);
+    material.base_color =
+        vec4(tint.rgb * material_params.intensity * glow, alpha);
+  }
+}

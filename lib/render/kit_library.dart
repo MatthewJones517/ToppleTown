@@ -20,6 +20,20 @@ const Set<String> _noOutlineAssets = {
   'flower_b',
 };
 
+/// One drawable piece of a kit model.
+class KitPart {
+  KitPart(this.geometry, this.material, this.transform, {required this.isOutline});
+
+  final Geometry geometry;
+  final Material material;
+
+  /// Placement relative to the model's root.
+  final vm.Matrix4 transform;
+
+  /// Whether this piece is the dark outline hull of another piece.
+  final bool isOutline;
+}
+
 /// The art kit, loaded once: every model as a template whose materials have
 /// been replaced by the toon materials (keyed on the kit's material names)
 /// and whose meshes carry an outline hull. Instances are cheap clones that
@@ -166,6 +180,37 @@ class KitLibrary {
     for (final child in node.children) {
       _fixOutlineFlags(child);
     }
+  }
+
+  /// Every drawable piece of model [id] with its transform relative to the
+  /// instance root, for callers that draw a model instanced. Empty when the
+  /// model is missing.
+  List<KitPart> parts(String id) {
+    final template = _templates[id];
+    if (template == null) return const [];
+    final out = <KitPart>[];
+    void walk(Node node, vm.Matrix4 parent) {
+      final world = parent * node.localTransform;
+      final mesh = node.mesh;
+      if (mesh != null) {
+        for (final primitive in mesh.primitives) {
+          out.add(
+            KitPart(
+              primitive.geometry,
+              primitive.material,
+              world,
+              isOutline: identical(primitive.material, materials.outline),
+            ),
+          );
+        }
+      }
+      for (final child in node.children) {
+        walk(child, world);
+      }
+    }
+
+    walk(template, vm.Matrix4.identity());
+    return out;
   }
 
   /// The first mesh found under model [id]'s template, for callers that
