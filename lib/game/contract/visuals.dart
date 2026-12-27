@@ -51,10 +51,44 @@ abstract interface class SlingshotVisual {
 /// The dotted arc that previews where the rock will go.
 abstract interface class TrajectoryVisual {
   /// [points] are world positions along the predicted path, evenly spaced
-  /// in time, starting at the pouch.
+  /// in time, starting at the pouch and ending where the rock is expected
+  /// to arrive (the aim point, or the ground when it falls short).
   void show(List<vm.Vector3> points);
 
   void hide();
+}
+
+/// How the aim marker should read.
+enum ReticleState {
+  /// Where the next shot is aimed, with no pull in progress.
+  idle,
+
+  /// The sling is drawn and the arc passes through the marker.
+  locked,
+
+  /// The rock will not arrive: the pull is too weak (or the place cannot
+  /// be reached at all). Must look clearly different from the other two.
+  outOfReach,
+}
+
+/// The marker on the point the player is aiming at, and the fainter one
+/// that shows, under a hovering pointer, where a press would put it.
+abstract interface class ReticleVisual {
+  /// Shows the marker at [position] (world). [size] is its width in meters
+  /// at that spot; [pull] is how far the sling is drawn, 0 to 1 (1 must be
+  /// unmistakable). Called every frame while the player may aim; must not
+  /// allocate.
+  void show(
+    vm.Vector3 position,
+    ReticleState state, {
+    required double size,
+    double pull = 0,
+  });
+
+  void hide();
+
+  /// Shows the hover marker at [position], or hides it when null.
+  void showGhost(vm.Vector3? position, {double size = 1});
 }
 
 abstract interface class GameVisuals {
@@ -82,6 +116,9 @@ abstract interface class GameVisuals {
 
   /// Created once; adds itself to [scene].
   TrajectoryVisual createTrajectory(Scene scene);
+
+  /// Created once; adds itself to [scene].
+  ReticleVisual createReticle(Scene scene);
 
   // One-shot effects, all in world space. Fire and forget.
 

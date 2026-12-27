@@ -168,7 +168,7 @@ class _GameShellState extends State<GameShell> {
           bottom: 14,
           child: IgnorePointer(
             child: Text(
-              'drag down to pull, sideways to aim, wheel or W/S for angle, '
+              'press on a target, pull back, let go; WASD or wheel to nudge, '
               'R restart, Esc pause      $_lastEvent',
               style: _style.copyWith(fontSize: 15, fontWeight: FontWeight.w500),
             ),

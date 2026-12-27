@@ -253,29 +253,62 @@ abstract final class Tuning {
   static const double cancelPull = 0.12;
 
   static const double defaultPitchDeg = 20;
-  static const double minPitchDeg = 4;
+
+  /// The elevation is solved from the aim point and the pull (Sling.solve),
+  /// so the floor has to let a full pull still pass through a target on the
+  /// ground: from a pouch 2.9 m up, the flattest shot at the nearest
+  /// structures (18 m) leaves 3 degrees below level. It was 4 degrees above
+  /// when the player set the elevation by hand; at that floor every hard
+  /// shot at a ground target would sail over it.
+  static const double minPitchDeg = -8;
   static const double maxPitchDeg = 50;
   static const double maxYawDeg = 34;
 
-  /// Share of the view height the pointer travels for a full pull, and share
-  /// of the view width for the full yaw range to one side.
-  static const double pullScreenFraction = 0.40;
-  static const double yawScreenFraction = 0.42;
+  // Point and pull. A press puts the aim point under the pointer, a drag
+  // down the screen from there draws the sling, a drag sideways slides the
+  // aim point, and letting go fires.
 
-  /// Elevation per notch of the mouse wheel and per press (or repeat) of
-  /// W, S or an arrow key: the whole range is two dozen notches, and one
-  /// notch moves the landing spot by a meter or two at the usual ranges.
-  static const double pitchPerWheelNotchDeg = 2.0;
-  static const double pitchPerKeyDeg = 1.5;
+  /// A full pull is this share of the view height when there is that much
+  /// room under the press, and whatever room there is when there is not
+  /// (see PullRule): full power is always inside the window. The last
+  /// [pullEdgeFraction] above the bottom edge is not counted as room, and a
+  /// full pull is never shorter than [pullMinFraction].
+  static const double pullFullFraction = 0.25;
+  static const double pullMinFraction = 0.02;
+  static const double pullEdgeFraction = 0.01;
 
-  /// Changing the elevation with no pull in progress shows the arc of a
-  /// pull this strong for this long, so the change can be seen.
-  static const double pitchHintPower = 0.5;
-  static const double pitchHintSeconds = 1.0;
+  /// The pointer has to move this share of the view height sideways before
+  /// the aim point starts to slide with it, so the wobble of a hand pulling
+  /// straight down does not drag the aim off what was pressed.
+  static const double slideDeadFraction = 0.03;
 
-  /// The preview shows this much of the flight.
-  static const double previewSeconds = 0.62;
-  static const int previewPoints = 14;
+  /// A press only moves the aim point to places the sling can shoot at: at
+  /// least this far downrange, and no farther past the level's focus
+  /// sphere than [aimFarMargin] (ground beyond that reads as the air above
+  /// the structure, which is what is under the pointer on screen).
+  static const double aimMinRange = 6;
+  static const double aimFarMargin = 6;
+
+  /// A press this close to a standing villager (meters off its body, about
+  /// a dozen pixels) counts as a press on it.
+  static const double aimVillagerSnap = 0.25;
+
+  /// Keys move the aim point this fast, and one notch of the wheel raises
+  /// it this far.
+  static const double aimNudgeSpeed = 3.2;
+  static const double aimWheelStep = 0.5;
+
+  /// How high above the tallest thing in the level the aim point may go.
+  static const double aimHeadroomAbove = 6;
+
+  /// Width of the aim marker as a share of the view height.
+  static const double reticleScreenFraction = 0.062;
+
+  /// The preview arc runs all the way to the aim point (or to the ground
+  /// when the rock falls short), in this many points, and never longer
+  /// than this.
+  static const int previewPoints = 33;
+  static const double previewMaxSeconds = 4.5;
 
   // ---------------------------------------------------------------- camera
   //
@@ -349,8 +382,11 @@ abstract final class Tuning {
   /// The view turns with the aim by this share of the angle between the
   /// aim and the level's focus, once the pull has reached
   /// [aimYawPullFull], but never so far that the focus is more than
-  /// [aimYawKeepFocus] of the way to the frame's edge.
-  static const double aimYawFollow = 0.7;
+  /// [aimYawKeepFocus] of the way to the frame's edge. It is a small share
+  /// (it was 0.7 when a drag had no tie to what was under the pointer): the
+  /// player now presses on the thing to hit, and a view that swings far
+  /// would slide that thing out from under the pointer during the pull.
+  static const double aimYawFollow = 0.25;
   static const double aimYawPullFull = 0.2;
   static const double aimYawKeepFocus = 0.55;
 

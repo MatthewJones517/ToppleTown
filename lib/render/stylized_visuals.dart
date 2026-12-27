@@ -7,6 +7,7 @@ import '../game/contract/visuals.dart';
 import 'effects.dart';
 import 'kit_library.dart';
 import 'look.dart';
+import 'reticle_visual.dart';
 import 'slingshot_visual.dart';
 import 'stage.dart';
 import 'toon_materials.dart';
@@ -48,6 +49,9 @@ class StylizedVisuals implements GameVisuals {
 
   late final FmatMaterial _bandMaterial;
   late final FmatMaterial _dotMaterial;
+  late final FmatMaterial _reticleMaterial;
+  late final FmatMaterial _reticleShadeMaterial;
+  late final FmatMaterial _reticleGhostMaterial;
   late final Map<BlockMaterial, Material> _fallbackBlock;
   late final FmatMaterial _fallbackGeneric;
   late final FmatMaterial _fallbackRock;
@@ -55,6 +59,7 @@ class StylizedVisuals implements GameVisuals {
   Stage? _stage;
   Effects? _effects;
   StylizedTrajectory? _trajectory;
+  StylizedReticle? _reticle;
   Scene? _scene;
   bool _loaded = false;
   int _villagersMade = 0;
@@ -86,6 +91,16 @@ class StylizedVisuals implements GameVisuals {
       ..setFloat('intensity', 1.5)
       ..setFloat('core', 1.0)
       ..setFloat('edge_fade', 0.7);
+    // The aim marker: flat shapes that face the camera, bright enough to
+    // bloom a little, over a dark backing that keeps them readable on sky
+    // and pale stone.
+    Future<FmatMaterial> flatGlow(String name, double intensity) async =>
+        (await loadFmatMaterial('assets/materials/fx_glow_alpha.fmat'))
+          ..name = name
+          ..parameters.setFloat('intensity', intensity);
+    _reticleMaterial = await flatGlow('fx_reticle', 1.2);
+    _reticleShadeMaterial = await flatGlow('fx_reticle_shade', 1.0);
+    _reticleGhostMaterial = await flatGlow('fx_reticle_ghost', 1.2);
 
     // Stand-ins for models that failed to load, made now because the
     // create calls must not wait.
@@ -196,6 +211,7 @@ class StylizedVisuals implements GameVisuals {
       for (final kind in StaticKind.values) createStatic(kind),
       createSlingshot().node,
       StylizedTrajectory(_dotMaterial).warmUpNode(),
+      _newReticle().warmUpNode(),
       Node(name: 'warm_trail')..addComponent(_rockTrail()),
       // The effect pools draw nothing while empty, so each lends a stand-in.
       ...?_effects?.warmUpNodes(),
@@ -289,6 +305,22 @@ class StylizedVisuals implements GameVisuals {
     return trajectory;
   }
 
+  StylizedReticle _newReticle() => StylizedReticle(
+    material: _reticleMaterial,
+    shadeMaterial: _reticleShadeMaterial,
+    ghostMaterial: _reticleGhostMaterial,
+  );
+
+  @override
+  ReticleVisual createReticle(Scene scene) {
+    final reticle = _newReticle();
+    scene
+      ..add(reticle.node)
+      ..add(reticle.ghostNode);
+    _reticle = reticle;
+    return reticle;
+  }
+
   @override
   void impact(vm.Vector3 position, double speed, BlockMaterial? material) =>
       _effects?.impact(position, speed, material);
@@ -330,7 +362,8 @@ class StylizedVisuals implements GameVisuals {
   @override
   void update(double dt, {required vm.Vector3 eye, required vm.Vector3 target}) {
     _stage?.update(dt, eye, target);
-    _trajectory?.update(dt);
+    _trajectory?.update(dt, eye);
+    _reticle?.update(dt, eye, target);
   }
 
   @override
@@ -343,11 +376,17 @@ class StylizedVisuals implements GameVisuals {
       if (trajectory != null && trajectory.node.parent != null) {
         scene.remove(trajectory.node);
       }
+      final reticle = _reticle;
+      if (reticle != null) {
+        if (reticle.node.parent != null) scene.remove(reticle.node);
+        if (reticle.ghostNode.parent != null) scene.remove(reticle.ghostNode);
+      }
     }
     _stage?.dispose();
     _stage = null;
     _effects = null;
     _trajectory = null;
+    _reticle = null;
     _scene = null;
   }
 }
