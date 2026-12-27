@@ -1241,7 +1241,8 @@ class GameSim {
     _setPhase(SimPhase.won);
     final spec = _spec!;
     visuals?.celebrate(spec.focus);
-    audio.play(Sfx.levelWin);
+    // The win and fail stings belong to the results screen (lib/ui), which
+    // times them with the stars.
     onChanged?.call();
   }
 
@@ -1252,7 +1253,6 @@ class GameSim {
     _armed = false;
     _result = _buildResult(cleared: false);
     _setPhase(SimPhase.lost);
-    audio.play(Sfx.levelFail);
     onChanged?.call();
   }
 

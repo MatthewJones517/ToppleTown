@@ -52,11 +52,13 @@
 //       --capture-dir=$D --exit-after-capture > $D/console.log 2>&1
 
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:material_ui/material_ui.dart';
 
+import 'audio/soloud_game_audio.dart';
 import 'dev/capture.dart';
-import 'dev/game_shell.dart';
+import 'dev/game_shell.dart' as dev;
 import 'dev/sandbox_scene.dart';
 import 'game/contract/audio.dart';
 import 'game/contract/hud.dart';
@@ -65,37 +67,70 @@ import 'game/levels.dart';
 import 'game/placeholder_visuals.dart';
 import 'game/scenario.dart';
 import 'game/slingshot_game.dart';
+import 'ui/app.dart' as ui;
 
-// The three lines to change when the real pieces arrive.
+// The pieces the game is assembled from.
+//
+// Extra dev arguments understood here:
+//   --dev-shell   use the bare text overlay from lib/dev instead of the real
+//                 interface
+//   --silent      no sound (also the default whenever --capture-dir is set,
+//                 so scripted capture runs stay quiet)
+//   --sound       force sound on even in a capture run
 
-/// How the game looks (the rendering engineer's GameVisuals goes here).
+/// How the game looks.
 GameVisuals createVisuals() => PlaceholderVisuals();
 
-/// How the game sounds (the audio engineer's GameAudio goes here).
-GameAudio createAudio() => const SilentAudio();
+/// How the game sounds. The same [ui.MuteGate] goes to the game and to the
+/// interface, so the menu's mute button silences both.
+GameAudio createAudio(DevArgs args) {
+  final quiet =
+      args.extra.contains('--silent') ||
+      (args.captureDir != null && !args.extra.contains('--sound'));
+  if (quiet) return const SilentAudio();
+  return ui.MuteGate(SoloudGameAudio());
+}
 
-/// The root widget over the game (the real interface goes here). It gets
-/// nothing but the [GameController].
-Widget buildGameRoot(GameController game) => GameShell(game: game);
+/// The interface drawn over the game.
+Widget buildGameRoot(GameController game, GameAudio audio, DevArgs args) {
+  if (args.extra.contains('--dev-shell')) {
+    return MaterialApp(
+      title: ui.kGameTitle,
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData.dark(),
+      home: Scaffold(body: dev.GameShell(game: game)),
+    );
+  }
+  return ui.SlingshotApp(
+    controller: game,
+    audio: audio,
+    // Scripted capture runs must not read or write the player's saved bests.
+    progress: args.captureDir != null
+        ? ui.MemoryProgressStore()
+        : ui.SharedPrefsProgressStore(),
+  );
+}
 
 void main(List<String> arguments) {
   final args = DevArgs.parse(arguments);
-  runWithDevHarness(args, () => runApp(SlingshotApp(args: args)));
+  runWithDevHarness(args, () => runApp(ToppleTownApp(args: args)));
 }
 
 const _sandboxScenarios = {'stack', 'perf150', 'probe'};
 
-class SlingshotApp extends StatefulWidget {
-  const SlingshotApp({super.key, required this.args});
+class ToppleTownApp extends StatefulWidget {
+  const ToppleTownApp({super.key, required this.args});
 
   final DevArgs args;
 
   @override
-  State<SlingshotApp> createState() => _SlingshotAppState();
+  State<ToppleTownApp> createState() => _ToppleTownAppState();
 }
 
-class _SlingshotAppState extends State<SlingshotApp> {
+class _ToppleTownAppState extends State<ToppleTownApp> {
   SlingshotGame? _game;
+  Widget? _root;
+  AppLifecycleListener? _lifecycle;
 
   @override
   void initState() {
@@ -104,9 +139,10 @@ class _SlingshotAppState extends State<SlingshotApp> {
     if (_sandboxScenarios.contains(args.scenario)) return;
 
     final scenario = Scenario.parse(args.scenario);
+    final audio = createAudio(args);
     final game = SlingshotGame(
       visuals: createVisuals(),
-      audio: createAudio(),
+      audio: audio,
       levels: scenario.levelsFor(Levels.all()),
     );
     game
@@ -134,29 +170,41 @@ class _SlingshotAppState extends State<SlingshotApp> {
       },
     ).attach();
     _game = game;
+    _root = buildGameRoot(game, audio, args);
+    // Closing the window does not dispose the widget tree, so shut the game
+    // (and with it the audio engine) down here.
+    _lifecycle = AppLifecycleListener(
+      onExitRequested: () async {
+        _shutDown();
+        return AppExitResponse.exit;
+      },
+    );
+  }
+
+  void _shutDown() {
+    _game?.dispose();
+    _game = null;
   }
 
   @override
   void dispose() {
-    _game?.dispose();
+    _lifecycle?.dispose();
+    _shutDown();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final game = _game;
     return CaptureHarness(
       args: widget.args,
-      child: MaterialApp(
-        title: 'Topple Town',
-        debugShowCheckedModeBanner: false,
-        theme: ThemeData.dark(),
-        home: Scaffold(
-          body: game == null
-              ? SandboxView(args: widget.args)
-              : buildGameRoot(game),
-        ),
-      ),
+      child:
+          _root ??
+          MaterialApp(
+            title: ui.kGameTitle,
+            debugShowCheckedModeBanner: false,
+            theme: ThemeData.dark(),
+            home: Scaffold(body: SandboxView(args: widget.args)),
+          ),
     );
   }
 }

@@ -580,10 +580,7 @@ class SlingshotGame implements GameController {
         restartLevel();
         return true;
       }
-      if (key == LogicalKeyboardKey.escape && _inLevel) {
-        setPaused(!_paused);
-        return true;
-      }
+      // Escape (pause) is handled by the interface in lib/ui.
     }
     if (_phase == GamePhase.aiming && !_paused) {
       if (key == LogicalKeyboardKey.keyW || key == LogicalKeyboardKey.arrowUp) {
