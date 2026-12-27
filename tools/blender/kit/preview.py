@@ -206,7 +206,7 @@ def render_asset(asset_id, root, objs, out_dir, res=800):
         p = os.path.join(out_dir, "%s__back.png" % asset_id)
         render(p)
         tiles.append(p)
-        magick(tiles + ["+append", out])
+        magick(tiles + ["+append", "PNG24:" + out])
     else:
         render(out)
         if asset_id == "slingshot":
@@ -227,7 +227,7 @@ def contact_sheets(out_dir, ids):
             continue
         sheet = os.path.join(out_dir, "sheet_%s.png" % cat)
         if cat == "people":
-            ok = magick(files + ["-resize", "50%", "-append", sheet])
+            ok = magick(files + ["-resize", "50%", "-append", "PNG24:" + sheet])
             small = os.path.join(out_dir, "sheet_people_small.png")
             tiles = []
             for i in ids:
@@ -238,13 +238,13 @@ def contact_sheets(out_dir, ids):
             tiles = [t for t in tiles if os.path.exists(t)]
             if tiles:
                 magick(["montage"] + tiles + ["-resize", "96x96", "-tile", "3x", "-geometry", "+2+2", "-background",
-                                              "#9CCBF2", small])
+                                              "#9CCBF2", "PNG24:" + small])
                 sheets.append(small)
         else:
             cols = 5 if len(files) > 8 else 4
             ok = magick(["montage", "-label", "%t"] + files + ["-resize", "400x400", "-tile", "%dx" % cols, "-geometry",
                                                                "+4+4", "-background", "#FFFFFF", "-pointsize", "16",
-                                                               sheet])
+                                                               "PNG24:" + sheet])
         if ok:
             sheets.append(sheet)
     return sheets

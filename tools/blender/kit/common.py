@@ -492,21 +492,33 @@ def skin_mesh(verts, edges, radii, levels=2, root=0):
     return bm
 
 
+def _ckey(co):
+    return (round(co.x, 5), round(co.y, 5), round(co.z, 5))
+
+
 def merge_into(dst, src, slot_map=None, matrix=None):
+    """Copy src into dst in a canonical element order. Some bmesh operators
+    (bevel, bisect) return elements in an order that varies from run to run;
+    sorting here keeps the exported files byte for byte reproducible."""
     dl = paint_layer(dst)
     sl = src.loops.layers.float_color.get("paint")
     vmap = {}
-    for v in src.verts:
+    for v in sorted(src.verts, key=lambda v: _ckey(v.co)):
         vmap[v] = dst.verts.new(matrix @ v.co if matrix is not None else v.co)
-    for f in src.faces:
+    for f in sorted(src.faces, key=lambda f: (_ckey(f.calc_center_median()), _ckey(f.normal), len(f.verts))):
+        vs = list(f.verts)
+        ls = list(f.loops)
+        k = min(range(len(vs)), key=lambda i: _ckey(vs[i].co))
+        vs = vs[k:] + vs[:k]
+        ls = ls[k:] + ls[:k]
         try:
-            nf = dst.faces.new([vmap[v] for v in f.verts])
+            nf = dst.faces.new([vmap[v] for v in vs])
         except ValueError:
             continue
         nf.smooth = f.smooth
         nf.material_index = slot_map[f.material_index] if slot_map else f.material_index
         if sl is not None:
-            for ln, lo in zip(nf.loops, f.loops):
+            for ln, lo in zip(nf.loops, ls):
                 ln[dl] = lo[sl]
     for e in src.edges:
         if not e.smooth:

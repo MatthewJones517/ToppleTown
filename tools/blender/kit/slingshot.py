@@ -111,7 +111,6 @@ def slingshot(levels=2, fork_budget=2200):
             paint_faces(fork, caps, 0.78)
     clip_below(fork, 0.0)
     tc = tri_count(fork)
-    print("slingshot fork triangles before decimate:", tc)
     a.meta["fork_tris_before_decimate"] = tc
     if tc > fork_budget:
         fork = _decimate(fork, fork_budget / tc)
