@@ -39,7 +39,12 @@ def _rock(asset_id, seed, facets):
         for d in dirs:
             if f.normal.dot(d) > 0.999:
                 flat_faces.add(f)
-    paint_faces(bm, [f for f in bm.faces if f not in flat_faces], 0.90)
+    for f in bm.faces:
+        if f in flat_faces:
+            continue
+        c = f.calc_center_median().normalized()
+        mott = noise.noise(c * 4.0 + off * 1.3)
+        paint_faces(bm, [f], 0.86 + 0.07 * max(-1.0, min(1.0, mott * 2.0)))
     a.root.add(bm, "mat_rock_ammo", smooth=24)
     a.ao_strength = 0.5
     return a

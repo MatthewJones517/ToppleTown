@@ -256,8 +256,9 @@ def verify(asset_id, path):
                     for poly in fo.data.polygons:
                         c = fo.matrix_world @ poly.center
                         n = (rot @ poly.normal).normalized()
-                        if n.dot((c - hc).normalized()) < 0.6:
-                            continue
+                        near_c = bvh.find_nearest(c)
+                        if n.dot(near_c[1]) < 0.75:
+                            continue        # skirt walls dive under the surface on purpose
                         for p in [c] + [fo.matrix_world @ fo.data.vertices[i].co for i in poly.vertices]:
                             near = bvh.find_nearest(p)
                             mn = min(mn, near[3])

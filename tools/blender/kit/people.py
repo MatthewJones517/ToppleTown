@@ -11,13 +11,20 @@ from math import sin, cos, pi, radians, sqrt, atan2
 import bmesh
 from mathutils import Vector, Matrix
 
-from .common import (Asset, new_bm, lathe, tube, icosphere, paint_faces, xform, shade)
+from .common import (Asset, new_bm, lathe, tube, icosphere, prism, paint_faces, xform, shade)
 
-HEAD_ZC = 0.25      # head centre height
-HEAD_RZ = 0.20      # head half height  (head spans z 0.05 .. 0.45)
-HEAD_R = 0.205      # head radius
+HEAD_ZC = 0.238     # head centre height
+HEAD_RZ = 0.212     # head half height  (head spans z 0.026 .. 0.45)
+HEAD_R = 0.218      # head radius
 HEAD_P = 2.3        # superellipse exponent (slightly boxy = chunky)
-NECK = Vector((0.0, 0.0, 0.05))
+NECK = Vector((0.0, 0.0, 0.03))
+# Face features are designed on a reference head (radius 0.205, centre 0.25)
+# and mapped onto the real head, so the head can be resized in one place.
+FACE_S = HEAD_R / 0.205
+
+
+def fmap(x, z):
+    return x * FACE_S, HEAD_ZC + (z - 0.25) * FACE_S
 
 
 def head_r(z):
@@ -139,7 +146,7 @@ def emit(node, shape, mat, h, low=None, smooth=40):
     top = []
     index = {}
     for i, (x, z) in enumerate(shape.v):
-        p, n = head_surf(x, z)
+        p, n = head_surf(*fmap(x, z))
         v = bm.verts.new(p + n * h(x, z))
         top.append(v)
         index[v] = i
@@ -157,7 +164,7 @@ def emit(node, shape, mat, h, low=None, smooth=40):
         for v in (v1, v2):
             if v not in lowv:
                 x, z = shape.v[index[v]]
-                p, n = head_surf(x, z)
+                p, n = head_surf(*fmap(x, z))
                 lowv[v] = bm.verts.new(p + n * (low(x, z) if low else -0.007))
         bm.faces.new((v2, v1, lowv[v1], lowv[v2]))
     bm.normal_update()
@@ -182,11 +189,11 @@ EYE_X, EYE_Z = 0.080, 0.262
 
 def _eyes(node, rx, rz, pup_rx, pup_rz, look=(0.0, 0.0), ez=EYE_Z, highlights=True):
     for sx in (-1, 1):
-        w = Disc(sx * EYE_X, ez, rx, rz, segs=14, rings=2)
+        w = Disc(sx * EYE_X, ez, rx, rz, segs=12, rings=2)
         hw = w.height(0.0065, 0.0075)
         emit(node, w, "mat_eye_white", hw)
         pc = (sx * EYE_X - sx * 0.006 + look[0], ez - 0.006 + look[1])
-        p = Disc(pc[0], pc[1], pup_rx, pup_rz, segs=12, rings=1)
+        p = Disc(pc[0], pc[1], pup_rx, pup_rz, segs=10, rings=1)
         hp = _on(hw, 0.0035, p, 0.0025)
         emit(node, p, "mat_eye_black", hp, _under(hw))
         if highlights:
@@ -205,11 +212,11 @@ def _flat(hv):
 def face_idle(node):
     _eyes(node, 0.050, 0.064, 0.031, 0.038)
     for sx in (-1, 1):
-        emit(node, Stroke([(sx * 0.044, 0.343), (sx * 0.080, 0.353), (sx * 0.116, 0.344)], 0.013), "mat_brow",
+        emit(node, Stroke([(sx * 0.048, 0.354), (sx * 0.082, 0.360), (sx * 0.114, 0.346)], 0.012), "mat_brow",
              _flat(0.0065))
         emit(node, Disc(sx * 0.134, 0.198, 0.027, 0.017, segs=8, rings=1), "mat_blush", _flat(0.0055))
     a = 0.044
-    pts = [(-a + 2 * a * i / 8, 0.160 + 0.017 * ((-a + 2 * a * i / 8) / a) ** 2) for i in range(9)]
+    pts = [(-a + 2 * a * i / 6, 0.160 + 0.017 * ((-a + 2 * a * i / 6) / a) ** 2) for i in range(7)]
     emit(node, Stroke(pts, 0.012), "mat_mouth", _flat(0.0065))
 
 
@@ -218,10 +225,10 @@ def face_scared(node):
     for sx in (-1, 1):
         emit(node, Stroke([(sx * 0.038, 0.383), (sx * 0.076, 0.375), (sx * 0.114, 0.356)], 0.013), "mat_brow",
              _flat(0.0065))
-    m = Disc(0.0, 0.156, 0.028, 0.034, segs=12, rings=2)
+    m = Disc(0.0, 0.150, 0.027, 0.032, segs=12, rings=2)
     hm = m.height(0.0065, 0.002)
     emit(node, m, "mat_mouth", hm)
-    t = Disc(0.0, 0.139, 0.017, 0.011, segs=8, rings=1)
+    t = Disc(0.0, 0.134, 0.016, 0.010, segs=8, rings=1)
     emit(node, t, "mat_tongue", _on(hm, 0.003), _under(hm))
 
 
@@ -240,7 +247,7 @@ def face_ko(node):
 
 # ------------------------------------------------------------- the body ----
 TORSO = [(0.0, -0.385), (0.095, -0.378), (0.160, -0.345), (0.188, -0.285), (0.192, -0.215), (0.180, -0.140),
-         (0.158, -0.070), (0.130, -0.010), (0.105, 0.040), (0.085, 0.075), (0.0, 0.085)]
+         (0.158, -0.075), (0.132, -0.025), (0.108, 0.018), (0.085, 0.050), (0.0, 0.060)]
 
 
 def torso_r(z):
@@ -263,7 +270,7 @@ def base_body(node, torso_mats, torso_fn, sleeve, hand, leg, foot, foot_len=1.0,
         footb = lathe([(1.0, 0.0), (0.97, 0.28), (0.84, 0.58), (0.58, 0.84), (0.0, 1.0)], 10)
         xform(footb, loc=(sx * 0.086, -0.036, -0.45), rot=(0, 0, sx * 12), scale=(0.068, 0.098 * foot_len, 0.078))
         node.add(footb, foot[k], smooth=50)
-        arm = tube([(sx * 0.135, 0.0, 0.005), (sx * 0.203, -0.012, -0.06), (sx * 0.228, -0.03, -0.145)],
+        arm = tube([(sx * 0.135, 0.0, -0.015), (sx * 0.203, -0.012, -0.07), (sx * 0.228, -0.03, -0.15)],
                    [0.05, 0.046, 0.041], segs=8)
         node.add(arm, sleeve[k], smooth=50)
         hb = icosphere(0.05 * hand_scale, 1, scale=(0.95, 1.0, 1.1), loc=(sx * 0.229, -0.035, -0.187))
@@ -279,10 +286,12 @@ def base_head(node):
         z = HEAD_ZC + HEAD_RZ * t
         prof.append((0.0 if k in (0, 10) else head_r(z), z))
     node.add(lathe(prof, 20), "mat_skin", smooth=60)
-    nz = 0.207
-    node.add(icosphere(0.021, 1, scale=(1.15, 1.0, 0.9), loc=(0.0, -head_r(nz) + 0.003, nz)), "mat_skin", smooth=80)
+    nz = fmap(0, 0.210)[1]
+    node.add(icosphere(0.021 * FACE_S, 1, scale=(1.15, 1.0, 0.9), loc=(0.0, -head_r(nz) + 0.003, nz)), "mat_skin",
+             smooth=80)
+    ez = fmap(0, 0.245)[1]
     for sx in (-1, 1):
-        node.add(icosphere(0.032, 0, scale=(0.55, 0.85, 1.0), loc=(sx * (head_r(0.245) - 0.002), 0.012, 0.245)),
+        node.add(icosphere(0.032 * FACE_S, 0, scale=(0.55, 0.85, 1.0), loc=(sx * (head_r(ez) - 0.002), 0.012, ez)),
                  "mat_skin", smooth=80)
 
 
@@ -315,23 +324,23 @@ def villager_farmer():
     def tf(c):
         if c.z < -0.12:
             return 1
-        if c.y < 0 and abs(c.x) < 0.07 and c.z < 0.0:
+        if c.y < 0 and abs(c.x) < 0.07 and c.z < -0.03:
             return 1
         return 0
 
     base_body(body, ["mat_cloth_cream", "mat_cloth_blue"], tf, ("mat_cloth_cream",) * 2, ("mat_skin",) * 2,
               ("mat_cloth_blue",) * 2, ("mat_shoe",) * 2)
     for sx in (-1, 1):
-        _surface_dot(body, sx * 0.055, -0.03, 0.017, "mat_gold", 0)
+        _surface_dot(body, sx * 0.055, -0.045, 0.017, "mat_gold", 0)
         # overall straps over the shoulders
         x = sx * 0.06
         pts = []
-        for z in (-0.04, 0.0, 0.035, 0.062):
+        for z in (-0.055, -0.02, 0.012, 0.038):
             pts.append((x, -sqrt(max(torso_r(z) ** 2 - x * x, 0.0)) - 0.003, z))
-        pts.append((x, 0.0, 0.082))
-        for z in (0.062, 0.035, -0.02, -0.08, -0.13):
+        pts.append((x, 0.0, 0.056))
+        for z in (0.038, 0.012, -0.035, -0.09, -0.14):
             pts.append((x, sqrt(max(torso_r(z) ** 2 - x * x, 0.0)) + 0.003, z))
-        body.add(tube(pts, 0.017, segs=6, squash=0.45, ref=(1, 0, 0)), "mat_cloth_blue", smooth=60)
+        body.add(tube(pts, 0.019, segs=4, squash=0.4, ref=(1, 0, 0)), "mat_cloth_blue", smooth=60)
     # straw hat
     hat_m = Matrix.Translation((0.0, 0.012, 0.394)) @ Matrix.Rotation(radians(-10), 4, "X")
     crown = lathe([(0.166, 0.0), (0.160, 0.05), (0.148, 0.095), (0.116, 0.128), (0.06, 0.142), (0.0, 0.145)], 16,
@@ -365,22 +374,21 @@ def villager_knight():
     def tf(c):
         if -0.29 < c.z < -0.21:
             return 1
-        if c.y < 0 and abs(c.x) < 0.07 and c.z < 0.02:
+        if c.y < 0 and abs(c.x) < 0.07 and c.z < 0.0:
             return 2
         return 0
 
     base_body(body, ["mat_metal", "mat_leather", "mat_cloth_red"], tf, ("mat_metal",) * 2, ("mat_metal_dark",) * 2,
               ("mat_metal_dark",) * 2, ("mat_metal_dark",) * 2, hand_scale=1.06)
     for sx in (-1, 1):
-        body.add(icosphere(0.068, 1, scale=(1.0, 1.0, 0.8), loc=(sx * 0.150, 0.0, 0.012)), "mat_metal", smooth=60)
-    _surface_dot(body, 0.0, -0.25, 0.022, "mat_gold", 0)
+        body.add(icosphere(0.068, 1, scale=(1.0, 1.0, 0.8), loc=(sx * 0.150, 0.0, -0.008)), "mat_metal", smooth=60)
     _surface_dot(body, 0.0, -0.09, 0.026, "mat_gold", 0)
     # bucket helmet with an open face
     segs = 24
-    z_top, z_mid = 0.475, 0.44
+    z_top, z_mid = 0.462, 0.435
 
     def R(z):
-        return 0.236 - 0.012 * (z - 0.13) / 0.345
+        return 0.249 - 0.014 * (z - 0.13) / 0.345
 
     def zbot(i):
         ang = 360.0 * i / segs
@@ -398,32 +406,44 @@ def villager_knight():
         ang = 2 * pi * i / segs
         zb = zbot(i)
         col = []
-        for k in range(4):
-            z = zb + (z_mid - zb) * k / 3
+        for k in range(3):
+            z = zb + (z_mid - zb) * k / 2
             col.append(bm.verts.new((R(z) * cos(ang), R(z) * sin(ang), z)))
-        col.append(bm.verts.new((R(z_top) * cos(ang), R(z_top) * sin(ang), z_top)))
-        col.append(bm.verts.new(((R(z_top) - 0.022) * cos(ang), (R(z_top) - 0.022) * sin(ang), z_top + 0.02)))
+        for kr, dz in ((1.0, 0.0), (0.88, 0.028), (0.60, 0.044)):       # rounded crown
+            col.append(bm.verts.new((R(z_top) * kr * cos(ang), R(z_top) * kr * sin(ang), z_top + dz)))
+        ncol = len(col)
         cols.append(col)
         ri = max(0.02, head_r(zb) - 0.006)
         rim.append(bm.verts.new((ri * cos(ang), ri * sin(ang), zb)))
-    topv = bm.verts.new((0, 0, z_top + 0.026))
+    topv = bm.verts.new((0, 0, z_top + 0.05))
     for i in range(segs):
         j = (i + 1) % segs
-        for k in range(5):
+        for k in range(ncol - 1):
             bm.faces.new((cols[i][k], cols[j][k], cols[j][k + 1], cols[i][k + 1]))
-        bm.faces.new((cols[i][5], cols[j][5], topv))
+        bm.faces.new((cols[i][ncol - 1], cols[j][ncol - 1], topv))
         bm.faces.new((cols[j][0], cols[i][0], rim[i], rim[j]))
     bm.normal_update()
     gear.add(bm, "mat_metal", smooth=42)
     bandp = [(R(0.39) + 0.001, 0.388), (R(0.41) + 0.013, 0.41), (R(0.43) + 0.001, 0.432)]
     gear.add(lathe(bandp, segs, cap_bottom=False, cap_top=False), "mat_metal_dark", smooth=30)
-    for deg in (225, 255, 285, 315):
+    for deg in (232, 308):
         ang = radians(deg)
         rr = R(0.41) + 0.012
         gear.add(icosphere(0.013, 0, loc=(rr * cos(ang), rr * sin(ang), 0.41)), "mat_gold", smooth=80)
-    plume = tube([(0, -0.03, 0.488), (0, -0.005, 0.538), (0, 0.07, 0.552), (0, 0.15, 0.522), (0, 0.205, 0.47)],
-                 [0.026, 0.040, 0.044, 0.034, 0.0], segs=6, squash=0.55, ref=(1, 0, 0))
-    gear.add(plume, "mat_cloth_red", smooth=60)
+    # red crest running front to back, and a nasal bar: reads "knight", not "cooking pot"
+    y0, z0, ry, rz = 0.012, 0.492, 0.150, 0.100
+    poly = [(y0 - ry, z0 - 0.03), (y0 + ry, z0 - 0.03)]
+    for k in range(9):
+        ang = pi * k / 8
+        poly.append((y0 + ry * cos(ang), z0 + rz * sin(ang) * (0.82 + 0.18 * cos(ang))))
+    crest = prism(poly, -0.017, 0.017, bottom=True)
+    crest.transform(Matrix(((0, 0, 1, 0), (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 0, 1))))
+    crest.normal_update()
+    gear.add(crest, "mat_cloth_red", smooth=40)
+    yb = -(R(0.39) + 0.004)
+    bar = tube([(0, yb, 0.415), (0, yb - 0.004, 0.34), (0, yb + 0.004, 0.275)], [0.019, 0.017, 0.013], segs=4,
+               squash=0.45, ref=(1, 0, 0))
+    gear.add(bar, "mat_metal", smooth=40)
     return a
 
 
@@ -441,12 +461,12 @@ def villager_king():
     base_body(body, ["mat_cloth_purple", "mat_fur", "mat_gold"], tf, ("mat_cloth_purple",) * 2, ("mat_skin",) * 2,
               ("mat_cloth_purple",) * 2, ("mat_shoe",) * 2)
     # fur collar
-    cz, cr, rr = 0.030, 0.112, 0.036
+    cz, cr, rr = 0.008, 0.114, 0.036
     prof = [(cr + rr * cos(t), cz + rr * sin(t)) for t in (radians(d) for d in (-150, -90, -30, 30, 90, 150))]
     body.add(lathe(prof, 12, cap_bottom=False, cap_top=False), "mat_fur", smooth=70)
     _surface_dot(body, 0.0, -0.178, 0.024, "mat_gem_red", 0, lift=0.004)
     # cape: thin closed shell around the back half
-    rows = [(0.030, 0.128), (-0.10, 0.205), (-0.24, 0.240), (-0.385, 0.262)]
+    rows = [(0.008, 0.130), (-0.10, 0.205), (-0.24, 0.240), (-0.385, 0.262)]
     ncol = 9
     bm = new_bm()
     outer, inner = [], []
@@ -454,7 +474,7 @@ def villager_king():
         ang = radians(-8 + 196 * i / (ncol - 1))
         co, ci = [], []
         for (z, r) in rows:
-            wob = 1.0 + 0.035 * sin(i * 2.3) * (0.03 - z) / 0.4
+            wob = 1.0 + 0.035 * sin(i * 2.3) * (0.008 - z) / 0.4
             co.append(bm.verts.new((r * wob * cos(ang), r * wob * sin(ang), z)))
             ci.append(bm.verts.new(((r - 0.02) * wob * cos(ang), (r - 0.02) * wob * sin(ang), z)))
         outer.append(co)
@@ -473,7 +493,7 @@ def villager_king():
     body.add(bm, "mat_cloth_red", smooth=50)
     # crown
     cm = Matrix.Translation((0.0, 0.006, 0.392)) @ Matrix.Rotation(radians(-5), 4, "X") \
-        @ Matrix.Rotation(radians(5), 4, "Y")
+        @ Matrix.Rotation(radians(5), 4, "Y") @ Matrix.Diagonal((1.05, 1.05, 1.0, 1.0))
     n = 12
     bm = new_bm()
     ob, ot, ib, it = [], [], [], []
@@ -519,7 +539,7 @@ def villager_jester():
         idx = int(round(ang / (2 * pi / 16)))
         return 0.205 if idx % 2 == 0 else 0.135
 
-    ruff = lathe([(0.088, 0.004), (0.2, 0.012), (0.088, 0.068)], 16, cap_bottom=False, cap_top=False, rfunc=rf,
+    ruff = lathe([(0.088, -0.018), (0.2, -0.010), (0.088, 0.046)], 16, cap_bottom=False, cap_top=False, rfunc=rf,
                  phase=pi / 16 * 0)
     for f in ruff.faces:
         c = f.calc_center_median()

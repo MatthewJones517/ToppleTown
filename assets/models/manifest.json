@@ -24,21 +24,21 @@
    "metallic": 0.0
   },
   "mat_stone": {
-   "hex": "#A3B5C9",
+   "hex": "#A9B6C6",
    "linear": [
-    0.36625,
-    0.46208,
-    0.58408
+    0.39676,
+    0.46778,
+    0.56471
    ],
    "roughness": 0.85,
    "metallic": 0.0
   },
   "mat_stone_dark": {
-   "hex": "#70839A",
+   "hex": "#74859B",
    "linear": [
-    0.16203,
-    0.22697,
-    0.32314
+    0.17465,
+    0.23455,
+    0.32778
    ],
    "roughness": 0.9,
    "metallic": 0.0
@@ -334,21 +334,21 @@
    "metallic": 0.0
   },
   "mat_leather": {
-   "hex": "#8C4C2B",
+   "hex": "#B06A3C",
    "linear": [
-    0.26225,
-    0.07227,
-    0.02416
+    0.43415,
+    0.14413,
+    0.04519
    ],
    "roughness": 0.7,
    "metallic": 0.0
   },
   "mat_leather_dark": {
-   "hex": "#5E3220",
+   "hex": "#7A4426",
    "linear": [
-    0.11193,
-    0.0319,
-    0.01444
+    0.19462,
+    0.05781,
+    0.01938
    ],
    "roughness": 0.7,
    "metallic": 0.0
@@ -364,11 +364,11 @@
    "metallic": 0.0
   },
   "mat_rock_ammo": {
-   "hex": "#7C7168",
+   "hex": "#857A70",
    "linear": [
-    0.20156,
-    0.16513,
-    0.13843
+    0.23455,
+    0.19462,
+    0.16203
    ],
    "roughness": 0.85,
    "metallic": 0.0
@@ -823,7 +823,7 @@
     0.6,
     0.6
    ],
-   "triangles": 116,
+   "triangles": 120,
    "triangle_budget": 400,
    "materials": [
     "mat_stone",
@@ -831,7 +831,7 @@
    ],
    "root_has_mesh": true,
    "nodes": {},
-   "bytes": 6524,
+   "bytes": 6776,
    "meta": {},
    "notes": []
   },
@@ -861,7 +861,7 @@
    ],
    "root_has_mesh": true,
    "nodes": {},
-   "bytes": 6776,
+   "bytes": 6772,
    "meta": {},
    "notes": []
   },
@@ -883,7 +883,7 @@
     1.6,
     0.5
    ],
-   "triangles": 192,
+   "triangles": 194,
    "triangle_budget": 400,
    "materials": [
     "mat_stone",
@@ -891,7 +891,7 @@
    ],
    "root_has_mesh": true,
    "nodes": {},
-   "bytes": 10528,
+   "bytes": 10716,
    "meta": {},
    "notes": []
   },
@@ -1037,7 +1037,7 @@
     0.99426,
     0.56528
    ],
-   "triangles": 3058,
+   "triangles": 2902,
    "triangle_budget": 3000,
    "materials": [
     "mat_cloth_cream",
@@ -1076,10 +1076,10 @@
      ],
      "bbox_max": [
       0.27418,
-      0.08863,
+      0.0636,
       0.192
      ],
-     "triangles": 1036,
+     "triangles": 956,
      "materials": [
       "mat_cloth_cream",
       "mat_cloth_blue",
@@ -1097,21 +1097,21 @@
      ],
      "world": [
       0.0,
-      0.05,
+      0.03,
       0.0
      ],
      "mesh": true,
      "bbox_min": [
-      -0.1653,
-      0.15163,
-      0.12193
+      -0.17551,
+      0.13352,
+      0.12991
      ],
      "bbox_max": [
-      0.1653,
-      0.36282,
-      0.21625
+      0.17551,
+      0.36486,
+      0.22876
      ],
-     "triangles": 464,
+     "triangles": 420,
      "materials": [
       "mat_eye_white",
       "mat_eye_black",
@@ -1129,19 +1129,19 @@
      ],
      "world": [
       0.0,
-      0.05,
+      0.03,
       0.0
      ],
      "mesh": true,
      "bbox_min": [
-      -0.12633,
-      0.11876,
-      0.13862
+      -0.13409,
+      0.09874,
+      0.1476
      ],
      "bbox_max": [
-      0.12633,
-      0.35039,
-      0.20863
+      0.13409,
+      0.34458,
+      0.22143
      ],
      "triangles": 246,
      "materials": [
@@ -1160,21 +1160,21 @@
      ],
      "world": [
       0.0,
-      0.05,
+      0.03,
       0.0
      ],
      "mesh": true,
      "bbox_min": [
-      -0.14135,
-      0.11823,
-      0.12252
+      -0.15004,
+      0.09366,
+      0.13026
      ],
      "bbox_max": [
-      0.14135,
-      0.3937,
-      0.21258
+      0.15004,
+      0.39057,
+      0.22477
      ],
-     "triangles": 400,
+     "triangles": 368,
      "materials": [
       "mat_eye_white",
       "mat_eye_black",
@@ -1192,7 +1192,7 @@
      ],
      "world": [
       0.0,
-      0.05,
+      0.03,
       0.0
      ],
      "mesh": true,
@@ -1216,24 +1216,24 @@
      "parent": "villager_farmer",
      "local": [
       0,
-      0.05,
+      0.03,
       0
      ],
      "world": [
       0.0,
-      0.05,
+      0.03,
       0.0
      ],
      "mesh": true,
      "bbox_min": [
-      -0.21908,
-      0.05,
-      -0.205
+      -0.2331,
+      0.026,
+      -0.218
      ],
      "bbox_max": [
-      0.21908,
+      0.2331,
       0.45,
-      0.22343
+      0.23799
      ],
      "triangles": 480,
      "materials": [
@@ -1244,15 +1244,15 @@
    "footprint_radius": 0.2944,
    "face_min_proud_mm": {
     "face_idle": 5.72,
-    "face_scared": 1.3,
-    "face_ko": 6.68
+    "face_scared": 6.11,
+    "face_ko": 6.67
    },
-   "bytes": 121408,
+   "bytes": 116384,
    "meta": {
     "head_pivot_blender": [
      0.0,
      0.0,
-     0.05000000074505806
+     0.029999999329447746
     ]
    },
    "notes": []
@@ -1263,19 +1263,19 @@
    "bbox_min": [
     -0.27689,
     -0.45,
-    -0.23926
+    -0.25064
    ],
    "bbox_max": [
     0.27689,
-    0.57285,
-    0.2412
+    0.57412,
+    0.2541
    ],
    "size": [
     0.55378,
-    1.02285,
-    0.48046
+    1.02412,
+    0.50474
    ],
-   "triangles": 3088,
+   "triangles": 2966,
    "triangle_budget": 3000,
    "materials": [
     "mat_metal",
@@ -1313,10 +1313,10 @@
      ],
      "bbox_max": [
       0.27689,
-      0.085,
-      0.2031
+      0.06,
+      0.192
      ],
-     "triangles": 964,
+     "triangles": 944,
      "materials": [
       "mat_metal",
       "mat_leather",
@@ -1334,21 +1334,21 @@
      ],
      "world": [
       0.0,
-      0.05,
+      0.03,
       0.0
      ],
      "mesh": true,
      "bbox_min": [
-      -0.1653,
-      0.15163,
-      0.12193
+      -0.17551,
+      0.13352,
+      0.12991
      ],
      "bbox_max": [
-      0.1653,
-      0.36282,
-      0.21625
+      0.17551,
+      0.36486,
+      0.22876
      ],
-     "triangles": 464,
+     "triangles": 420,
      "materials": [
       "mat_eye_white",
       "mat_eye_black",
@@ -1366,19 +1366,19 @@
      ],
      "world": [
       0.0,
-      0.05,
+      0.03,
       0.0
      ],
      "mesh": true,
      "bbox_min": [
-      -0.12633,
-      0.11876,
-      0.13862
+      -0.13409,
+      0.09874,
+      0.1476
      ],
      "bbox_max": [
-      0.12633,
-      0.35039,
-      0.20863
+      0.13409,
+      0.34458,
+      0.22143
      ],
      "triangles": 246,
      "materials": [
@@ -1397,21 +1397,21 @@
      ],
      "world": [
       0.0,
-      0.05,
+      0.03,
       0.0
      ],
      "mesh": true,
      "bbox_min": [
-      -0.14135,
-      0.11823,
-      0.12252
+      -0.15004,
+      0.09366,
+      0.13026
      ],
      "bbox_max": [
-      0.14135,
-      0.3937,
-      0.21258
+      0.15004,
+      0.39057,
+      0.22477
      ],
-     "triangles": 400,
+     "triangles": 368,
      "materials": [
       "mat_eye_white",
       "mat_eye_black",
@@ -1429,21 +1429,21 @@
      ],
      "world": [
       0.0,
-      0.05,
+      0.03,
       0.0
      ],
      "mesh": true,
      "bbox_min": [
-      -0.23926,
+      -0.25064,
       0.13,
-      -0.23926
+      -0.25064
      ],
      "bbox_max": [
-      0.23926,
-      0.57285,
-      0.2412
+      0.25064,
+      0.57412,
+      0.2541
      ],
-     "triangles": 534,
+     "triangles": 508,
      "materials": [
       "mat_metal",
       "mat_metal_dark",
@@ -1455,24 +1455,24 @@
      "parent": "villager_knight",
      "local": [
       0,
-      0.05,
+      0.03,
       0
      ],
      "world": [
       0.0,
-      0.05,
+      0.03,
       0.0
      ],
      "mesh": true,
      "bbox_min": [
-      -0.21908,
-      0.05,
-      -0.205
+      -0.2331,
+      0.026,
+      -0.218
      ],
      "bbox_max": [
-      0.21908,
+      0.2331,
       0.45,
-      0.22343
+      0.23799
      ],
      "triangles": 480,
      "materials": [
@@ -1483,15 +1483,15 @@
    "footprint_radius": 0.2816,
    "face_min_proud_mm": {
     "face_idle": 5.72,
-    "face_scared": 1.3,
-    "face_ko": 6.68
+    "face_scared": 6.11,
+    "face_ko": 6.67
    },
-   "bytes": 124356,
+   "bytes": 121196,
    "meta": {
     "head_pivot_blender": [
      0.0,
      0.0,
-     0.05000000074505806
+     0.029999999329447746
     ]
    },
    "notes": []
@@ -1502,19 +1502,19 @@
    "bbox_min": [
     -0.27418,
     -0.45,
-    -0.26412
+    -0.26401
    ],
    "bbox_max": [
     0.27418,
-    0.57114,
-    0.22343
+    0.5721,
+    0.23799
    ],
    "size": [
     0.54836,
-    1.02114,
-    0.48755
+    1.0221,
+    0.502
    ],
-   "triangles": 3006,
+   "triangles": 2930,
    "triangle_budget": 3000,
    "materials": [
     "mat_cloth_purple",
@@ -1550,11 +1550,11 @@
      "bbox_min": [
       -0.27418,
       -0.45,
-      -0.26412
+      -0.26401
      ],
      "bbox_max": [
       0.27418,
-      0.085,
+      0.06,
       0.20437
      ],
      "triangles": 1044,
@@ -1577,21 +1577,21 @@
      ],
      "world": [
       0.0,
-      0.05,
+      0.03,
       0.0
      ],
      "mesh": true,
      "bbox_min": [
-      -0.1653,
-      0.15163,
-      0.12193
+      -0.17551,
+      0.13352,
+      0.12991
      ],
      "bbox_max": [
-      0.1653,
-      0.36282,
-      0.21625
+      0.17551,
+      0.36486,
+      0.22876
      ],
-     "triangles": 464,
+     "triangles": 420,
      "materials": [
       "mat_eye_white",
       "mat_eye_black",
@@ -1609,19 +1609,19 @@
      ],
      "world": [
       0.0,
-      0.05,
+      0.03,
       0.0
      ],
      "mesh": true,
      "bbox_min": [
-      -0.12633,
-      0.11876,
-      0.13862
+      -0.13409,
+      0.09874,
+      0.1476
      ],
      "bbox_max": [
-      0.12633,
-      0.35039,
-      0.20863
+      0.13409,
+      0.34458,
+      0.22143
      ],
      "triangles": 246,
      "materials": [
@@ -1640,21 +1640,21 @@
      ],
      "world": [
       0.0,
-      0.05,
+      0.03,
       0.0
      ],
      "mesh": true,
      "bbox_min": [
-      -0.14135,
-      0.11823,
-      0.12252
+      -0.15004,
+      0.09366,
+      0.13026
      ],
      "bbox_max": [
-      0.14135,
-      0.3937,
-      0.21258
+      0.15004,
+      0.39057,
+      0.22477
      ],
-     "triangles": 400,
+     "triangles": 368,
      "materials": [
       "mat_eye_white",
       "mat_eye_black",
@@ -1672,19 +1672,19 @@
      ],
      "world": [
       0.0,
-      0.05,
+      0.03,
       0.0
      ],
      "mesh": true,
      "bbox_min": [
-      -0.17727,
-      0.35082,
-      -0.1991
+      -0.18619,
+      0.34996,
+      -0.20811
      ],
      "bbox_max": [
-      0.17936,
-      0.57114,
-      0.17128
+      0.18828,
+      0.5721,
+      0.18019
      ],
      "triangles": 372,
      "materials": [
@@ -1699,24 +1699,24 @@
      "parent": "villager_king",
      "local": [
       0,
-      0.05,
+      0.03,
       0
      ],
      "world": [
       0.0,
-      0.05,
+      0.03,
       0.0
      ],
      "mesh": true,
      "bbox_min": [
-      -0.21908,
-      0.05,
-      -0.205
+      -0.2331,
+      0.026,
+      -0.218
      ],
      "bbox_max": [
-      0.21908,
+      0.2331,
       0.45,
-      0.22343
+      0.23799
      ],
      "triangles": 480,
      "materials": [
@@ -1727,15 +1727,15 @@
    "footprint_radius": 0.2788,
    "face_min_proud_mm": {
     "face_idle": 5.72,
-    "face_scared": 1.3,
-    "face_ko": 6.68
+    "face_scared": 6.11,
+    "face_ko": 6.67
    },
-   "bytes": 127720,
+   "bytes": 124724,
    "meta": {
     "head_pivot_blender": [
      0.0,
      0.0,
-     0.05000000074505806
+     0.029999999329447746
     ]
    },
    "notes": []
@@ -1746,19 +1746,19 @@
    "bbox_min": [
     -0.29273,
     -0.45,
-    -0.205
+    -0.218
    ],
    "bbox_max": [
     0.29273,
     0.57758,
-    0.22343
+    0.23799
    ],
    "size": [
     0.58546,
     1.02758,
-    0.42843
+    0.45599
    ],
-   "triangles": 2934,
+   "triangles": 2858,
    "triangle_budget": 3000,
    "materials": [
     "mat_cloth_teal",
@@ -1796,7 +1796,7 @@
      ],
      "bbox_max": [
       0.27418,
-      0.085,
+      0.06,
       0.2071
      ],
      "triangles": 888,
@@ -1818,21 +1818,21 @@
      ],
      "world": [
       0.0,
-      0.05,
+      0.03,
       0.0
      ],
      "mesh": true,
      "bbox_min": [
-      -0.1653,
-      0.15163,
-      0.12193
+      -0.17551,
+      0.13352,
+      0.12991
      ],
      "bbox_max": [
-      0.1653,
-      0.36282,
-      0.21625
+      0.17551,
+      0.36486,
+      0.22876
      ],
-     "triangles": 464,
+     "triangles": 420,
      "materials": [
       "mat_eye_white",
       "mat_eye_black",
@@ -1850,19 +1850,19 @@
      ],
      "world": [
       0.0,
-      0.05,
+      0.03,
       0.0
      ],
      "mesh": true,
      "bbox_min": [
-      -0.12633,
-      0.11876,
-      0.13862
+      -0.13409,
+      0.09874,
+      0.1476
      ],
      "bbox_max": [
-      0.12633,
-      0.35039,
-      0.20863
+      0.13409,
+      0.34458,
+      0.22143
      ],
      "triangles": 246,
      "materials": [
@@ -1881,21 +1881,21 @@
      ],
      "world": [
       0.0,
-      0.05,
+      0.03,
       0.0
      ],
      "mesh": true,
      "bbox_min": [
-      -0.14135,
-      0.11823,
-      0.12252
+      -0.15004,
+      0.09366,
+      0.13026
      ],
      "bbox_max": [
-      0.14135,
-      0.3937,
-      0.21258
+      0.15004,
+      0.39057,
+      0.22477
      ],
-     "triangles": 400,
+     "triangles": 368,
      "materials": [
       "mat_eye_white",
       "mat_eye_black",
@@ -1913,19 +1913,19 @@
      ],
      "world": [
       0.0,
-      0.05,
+      0.03,
       0.0
      ],
      "mesh": true,
      "bbox_min": [
       -0.29273,
       0.36219,
-      -0.17764
+      -0.18378
      ],
      "bbox_max": [
       0.29273,
       0.57758,
-      0.17764
+      0.18378
      ],
      "triangles": 456,
      "materials": [
@@ -1939,24 +1939,24 @@
      "parent": "villager_jester",
      "local": [
       0,
-      0.05,
+      0.03,
       0
      ],
      "world": [
       0.0,
-      0.05,
+      0.03,
       0.0
      ],
      "mesh": true,
      "bbox_min": [
-      -0.21908,
-      0.05,
-      -0.205
+      -0.2331,
+      0.026,
+      -0.218
      ],
      "bbox_max": [
-      0.21908,
+      0.2331,
       0.45,
-      0.22343
+      0.23799
      ],
      "triangles": 480,
      "materials": [
@@ -1967,15 +1967,15 @@
    "footprint_radius": 0.2943,
    "face_min_proud_mm": {
     "face_idle": 5.72,
-    "face_scared": 1.3,
-    "face_ko": 6.68
+    "face_scared": 6.11,
+    "face_ko": 6.67
    },
-   "bytes": 121460,
+   "bytes": 118392,
    "meta": {
     "head_pivot_blender": [
      0.0,
      0.0,
-     0.05000000074505806
+     0.029999999329447746
     ]
    },
    "notes": []
@@ -1984,21 +1984,21 @@
    "file": "models/slingshot.glb",
    "category": "slingshot",
    "bbox_min": [
-    -1.01692,
-    -0.01182,
-    -0.9993
+    -1.14936,
+    -0.0,
+    -1.06038
    ],
    "bbox_max": [
-    1.03893,
-    3.20252,
-    0.99814
+    1.2247,
+    3.2,
+    1.06233
    ],
    "size": [
-    2.05585,
-    3.21434,
-    1.99744
+    2.37406,
+    3.2,
+    2.12271
    ],
-   "triangles": 3763,
+   "triangles": 3737,
    "triangle_budget": 4000,
    "materials": [
     "mat_wood_light",
@@ -2055,18 +2055,19 @@
      "mesh": false
     }
    },
-   "bytes": 109416,
+   "bytes": 116400,
    "meta": {
-    "fork_tris": 2499,
+    "fork_tris_before_decimate": 2200,
+    "fork_tris": 2200,
     "tip_section_L": [
-     -0.7335,
-     -0.0007,
-     0.1491
+     -0.7479,
+     0.0005,
+     0.1764
     ],
     "tip_section_R": [
-     0.7333,
-     -0.0028,
-     0.1514
+     0.7468,
+     -0.0001,
+     0.1757
     ]
    },
    "notes": []
@@ -2089,16 +2090,17 @@
     0.42166,
     0.15838
    ],
-   "triangles": 600,
+   "triangles": 1040,
    "triangle_budget": 1500,
    "materials": [
     "mat_leather",
     "mat_leather_dark",
+    "mat_rope",
     "mat_metal"
    ],
    "root_has_mesh": true,
    "nodes": {},
-   "bytes": 20616,
+   "bytes": 32648,
    "meta": {
     "rock_seat_gltf": [
      -0.0,
@@ -2136,7 +2138,7 @@
    "nodes": {},
    "radius_min": 0.2532,
    "radius_max": 0.29,
-   "bytes": 9492,
+   "bytes": 31420,
    "meta": {},
    "notes": []
   },
@@ -2167,7 +2169,7 @@
    "nodes": {},
    "radius_min": 0.2462,
    "radius_max": 0.2875,
-   "bytes": 9336,
+   "bytes": 31868,
    "meta": {},
    "notes": []
   },
@@ -2198,7 +2200,7 @@
    "nodes": {},
    "radius_min": 0.2463,
    "radius_max": 0.2882,
-   "bytes": 10008,
+   "bytes": 31068,
    "meta": {},
    "notes": []
   },
@@ -2268,7 +2270,7 @@
    "category": "env_large",
    "bbox_min": [
     -1.82174,
-    -0.06121,
+    0.0,
     -1.18369
    ],
    "bbox_max": [
@@ -2278,7 +2280,7 @@
    ],
    "size": [
     3.63526,
-    4.03165,
+    3.97044,
     2.38338
    ],
    "triangles": 1718,
@@ -2290,7 +2292,7 @@
    ],
    "root_has_mesh": true,
    "nodes": {},
-   "bytes": 44744,
+   "bytes": 44728,
    "meta": {},
    "notes": []
   },
@@ -2361,7 +2363,7 @@
    "category": "env_small",
    "bbox_min": [
     -0.13576,
-    -0.00853,
+    0.0,
     -0.14949
    ],
    "bbox_max": [
@@ -2371,7 +2373,7 @@
    ],
    "size": [
     0.27043,
-    0.35853,
+    0.35,
     0.31171
    ],
    "triangles": 117,
@@ -2381,7 +2383,7 @@
    ],
    "root_has_mesh": true,
    "nodes": {},
-   "bytes": 8188,
+   "bytes": 8168,
    "meta": {},
    "notes": []
   },
@@ -2390,7 +2392,7 @@
    "category": "env_small",
    "bbox_min": [
     -0.1177,
-    -0.00101,
+    0.0,
     -0.04647
    ],
    "bbox_max": [
@@ -2400,7 +2402,7 @@
    ],
    "size": [
     0.22008,
-    0.40101,
+    0.4,
     0.13607
    ],
    "triangles": 303,
@@ -2412,7 +2414,7 @@
    ],
    "root_has_mesh": true,
    "nodes": {},
-   "bytes": 12792,
+   "bytes": 12772,
    "meta": {},
    "notes": []
   },
@@ -2421,7 +2423,7 @@
    "category": "env_small",
    "bbox_min": [
     -0.08644,
-    -0.00084,
+    0.0,
     -0.04719
    ],
    "bbox_max": [
@@ -2431,7 +2433,7 @@
    ],
    "size": [
     0.17288,
-    0.40084,
+    0.4,
     0.10762
    ],
    "triangles": 173,
@@ -2443,7 +2445,7 @@
    ],
    "root_has_mesh": true,
    "nodes": {},
-   "bytes": 8964,
+   "bytes": 8944,
    "meta": {},
    "notes": []
   },
@@ -2451,21 +2453,21 @@
    "file": "models/mushroom.glb",
    "category": "env_small",
    "bbox_min": [
-    -0.30042,
+    -0.29828,
     0.0,
-    -0.29289
+    -0.2908
    ],
    "bbox_max": [
-    0.30042,
+    0.29828,
     0.5,
-    0.29289
+    0.2908
    ],
    "size": [
-    0.60084,
+    0.59656,
     0.5,
-    0.58578
+    0.5816
    ],
-   "triangles": 650,
+   "triangles": 950,
    "triangle_budget": 1500,
    "materials": [
     "mat_mushroom_stem",
@@ -2474,7 +2476,7 @@
    ],
    "root_has_mesh": true,
    "nodes": {},
-   "bytes": 21340,
+   "bytes": 26332,
    "meta": {},
    "notes": []
   },
@@ -2482,17 +2484,17 @@
    "file": "models/boulder_a.glb",
    "category": "env_small",
    "bbox_min": [
-    -1.00098,
+    -0.94448,
     0.0,
-    -0.84186
+    -0.83691
    ],
    "bbox_max": [
-    0.88799,
+    0.94448,
     1.21922,
-    0.83196
+    0.83691
    ],
    "size": [
-    1.88897,
+    1.88896,
     1.21922,
     1.67382
    ],
@@ -2504,7 +2506,7 @@
    ],
    "root_has_mesh": true,
    "nodes": {},
-   "bytes": 11252,
+   "bytes": 11256,
    "meta": {},
    "notes": []
   },
@@ -2512,19 +2514,19 @@
    "file": "models/boulder_b.glb",
    "category": "env_small",
    "bbox_min": [
-    -0.67281,
+    -0.68436,
     0.0,
-    -0.54607
+    -0.58561
    ],
    "bbox_max": [
-    0.69592,
+    0.68436,
     1.05697,
-    0.62516
+    0.58561
    ],
    "size": [
-    1.36873,
+    1.36872,
     1.05697,
-    1.17123
+    1.17122
    ],
    "triangles": 315,
    "triangle_budget": 1500,
@@ -2547,12 +2549,12 @@
     -0.07
    ],
    "bbox_max": [
-    1.00249,
+    1.0,
     0.9,
     0.08221
    ],
    "size": [
-    2.07249,
+    2.07,
     0.9,
     0.15221
    ],
@@ -2565,7 +2567,7 @@
    ],
    "root_has_mesh": true,
    "nodes": {},
-   "bytes": 11536,
+   "bytes": 11500,
    "meta": {},
    "notes": [
     "post only at -X end (centred on x=-1.0); rails end exactly at x=+1.0 inside the next post"
@@ -2633,28 +2635,28 @@
    "file": "models/cloud_c.glb",
    "category": "env_large",
    "bbox_min": [
-    -6.09118,
-    -1.94315,
-    -1.76336
+    -5.81547,
+    -1.91991,
+    -1.74341
    ],
    "bbox_max": [
-    6.09118,
-    1.94315,
-    1.76336
+    5.81547,
+    1.91991,
+    1.74341
    ],
    "size": [
-    12.18236,
-    3.8863,
-    3.52672
+    11.63094,
+    3.83982,
+    3.48682
    ],
-   "triangles": 1399,
+   "triangles": 1358,
    "triangle_budget": 2500,
    "materials": [
     "mat_cloud"
    ],
    "root_has_mesh": true,
    "nodes": {},
-   "bytes": 34672,
+   "bytes": 33780,
    "meta": {},
    "notes": []
   },
@@ -2662,14 +2664,14 @@
    "file": "models/hill_a.glb",
    "category": "env_large",
    "bbox_min": [
-    -18.67976,
+    -20.29263,
     0.0,
-    -11.3464
+    -12.0
    ],
    "bbox_max": [
-    21.9055,
+    20.29263,
     8.30016,
-    12.6536
+    12.0
    ],
    "size": [
     40.58526,
@@ -2683,7 +2685,7 @@
    ],
    "root_has_mesh": true,
    "nodes": {},
-   "bytes": 13720,
+   "bytes": 13692,
    "meta": {},
    "notes": [
     "open bottom"
@@ -2693,19 +2695,19 @@
    "file": "models/hill_b.glb",
    "category": "env_large",
    "bbox_min": [
-    -20.63393,
+    -21.37758,
     0.0,
-    -11.5463
+    -11.4417
    ],
    "bbox_max": [
-    22.12122,
+    21.37758,
     8.18131,
-    11.33711
+    11.4417
    ],
    "size": [
-    42.75515,
+    42.75516,
     8.18131,
-    22.88341
+    22.8834
    ],
    "triangles": 544,
    "triangle_budget": 2500,
@@ -2714,7 +2716,7 @@
    ],
    "root_has_mesh": true,
    "nodes": {},
-   "bytes": 13720,
+   "bytes": 13724,
    "meta": {},
    "notes": [
     "open bottom"
@@ -2890,36 +2892,5 @@
    "notes": []
   }
  },
- "failures": {
-  "villager_farmer": [
-   "triangles 3058 over budget 3000",
-   "face_scared sits only 1.30 mm proud of the head"
-  ],
-  "villager_knight": [
-   "triangles 3088 over budget 3000",
-   "face_scared sits only 1.30 mm proud of the head"
-  ],
-  "villager_king": [
-   "triangles 3006 over budget 3000",
-   "face_scared sits only 1.30 mm proud of the head"
-  ],
-  "villager_jester": [
-   "face_scared sits only 1.30 mm proud of the head"
-  ],
-  "slingshot": [
-   "ground prop bottom is at y=-0.0118, expected 0"
-  ],
-  "tree_blossom": [
-   "ground prop bottom is at y=-0.0612, expected 0"
-  ],
-  "grass_tuft": [
-   "ground prop bottom is at y=-0.0085, expected 0"
-  ],
-  "fence_segment": [
-   "fence +X end at 1.0025, expected 1.0"
-  ],
-  "cloud_c": [
-   "width 12.182 outside (6.0, 12.0)"
-  ]
- }
+ "failures": {}
 }
