@@ -16,6 +16,7 @@ import 'package:flutter_scene_rapier/flutter_scene_rapier.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
 import '../dev/dev_args.dart';
+import '../dev/frame_stats.dart';
 import 'aim.dart';
 import 'camera_director.dart';
 import 'camera_fixtures.dart';
@@ -82,7 +83,22 @@ class SlingshotGame implements GameController {
   /// Completes when the scene is built and the game is in [GamePhase.menu].
   late final Future<void> loaded;
 
-  final Scene scene = Scene();
+  /// How many frames of GPU work may be outstanding before the 3D view
+  /// shows its previous picture again instead of drawing a new one (the
+  /// engine calls such a frame paced).
+  ///
+  /// The engine's default away from Apple platforms is 1. On Windows the
+  /// work of a frame is reported finished about one refresh after it was
+  /// encoded, so at 144 Hz the report often arrives a moment after the next
+  /// frame has started and that frame is held for nothing: measured with
+  /// --frame-stats, 9% of all frames (23% on the menu) repeated the picture
+  /// before them while every frame time looked healthy, which shows as a
+  /// constant fine stutter in anything that moves. With 2 no frame was held
+  /// in any run and frame times did not change. The limit still holds
+  /// frames back when the GPU really is two frames behind.
+  static const int gpuFramesInFlight = 2;
+
+  final Scene scene = Scene()..maxGpuFramesInFlight = gpuFramesInFlight;
   late final PhysicsWorld physics;
   late final GameSim sim;
   final CameraDirector director = CameraDirector();
@@ -1163,10 +1179,13 @@ class SlingshotGame implements GameController {
       _firstFrame = false;
       onFirstFrame?.call();
     }
+    // With --frame-stats: what the simulation and the whole tick cost.
+    final watch = FrameStats.enabled ? (Stopwatch()..start()) : null;
+    final frameSeconds = _frameSeconds(elapsed, deltaSeconds);
     // A long hitch should not turn into a leap.
-    final real = deltaSeconds > 0.1
+    final real = frameSeconds > 0.1
         ? 0.1
-        : (deltaSeconds < 0 ? 0.0 : deltaSeconds);
+        : (frameSeconds < 0 ? 0.0 : frameSeconds);
     final dt = _paused ? 0.0 : real;
 
     // Slow motion for the last knock-out, eased in and out.
@@ -1179,6 +1198,7 @@ class SlingshotGame implements GameController {
     // Stepping the scene ourselves makes the engine skip its own wall-clock
     // tick, which is what lets pause and slow motion work.
     scene.update(dt * _timeScale * devTimeScale);
+    final simMicros = watch?.elapsedMicroseconds ?? 0;
 
     if (_phase == GamePhase.intro &&
         director.introDone &&
@@ -1224,6 +1244,33 @@ class SlingshotGame implements GameController {
     _applyCamera(dt);
     visuals.update(dt, eye: director.eye, target: director.target);
     onFrame?.call(dt);
+    if (watch != null) {
+      FrameStats.cost('sim', simMicros);
+      FrameStats.cost('tick', watch.elapsedMicroseconds);
+    }
+  }
+
+  Duration? _lastElapsed;
+
+  /// The time this frame stands for: the step between the display times of
+  /// this frame and the one before, which is what [elapsed] counts.
+  ///
+  /// [wallSeconds] (the wall clock between two ticks, which is what the
+  /// engine hands out) wanders by a millisecond or two around that step,
+  /// because a tick starts a little sooner or later after each refresh:
+  /// measured at 144 Hz, half the frames were off by more than 0.6 ms and
+  /// one in ten by more than 1.6 ms of a 6.9 ms step. Frames are shown at an
+  /// even pace, so a camera or a body moved by that uneven step is drawn a
+  /// little ahead or behind on every frame, which reads as judder. The wall
+  /// clock is kept for the frames where the two disagree outright (the
+  /// first tick, a ticker that was stopped and started again).
+  double _frameSeconds(Duration elapsed, double wallSeconds) {
+    final last = _lastElapsed;
+    _lastElapsed = elapsed;
+    if (last == null) return wallSeconds;
+    final shown = (elapsed - last).inMicroseconds / 1e6;
+    if (shown <= 0 || (shown - wallSeconds).abs() > 0.05) return wallSeconds;
+    return shown;
   }
 
   final vm.Vector3 _forward = vm.Vector3.zero();

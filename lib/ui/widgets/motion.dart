@@ -5,6 +5,34 @@ import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 
+/// How a widget that is changing size is drawn.
+///
+/// Text drawn at a new size on every frame has its letters drawn afresh for
+/// each size, which costs the picture thread 1.5 to 2.5 ms a frame while a
+/// card, a panel or a popup with text in it grows or shrinks. With
+/// [throughLayer] such a child is drawn once at its resting size and that
+/// picture is stretched instead. The picture is a little softer than fresh
+/// letters while it is larger than its resting size (the overshoot of a
+/// pop), so this is off unless asked for (--layer-scale) and is here to be
+/// measured and looked at.
+abstract final class MovingScale {
+  static bool throughLayer = false;
+
+  /// [child] at [scale]; at rest (a scale of 1) always drawn directly.
+  static Widget of({
+    required double scale,
+    Alignment alignment = Alignment.center,
+    required Widget? child,
+  }) {
+    return Transform.scale(
+      scale: scale,
+      alignment: alignment,
+      filterQuality: throughLayer && scale != 1 ? FilterQuality.medium : null,
+      child: child,
+    );
+  }
+}
+
 /// Scales its child in with an elastic overshoot after [delay].
 class PopIn extends StatefulWidget {
   const PopIn({
@@ -63,7 +91,7 @@ class _PopInState extends State<PopIn> with SingleTickerProviderStateMixin {
           opacity: (raw * 5).clamp(0.0, 1.0),
           child: Transform.translate(
             offset: widget.slide * (1 - ease),
-            child: Transform.scale(scale: scale, child: child),
+            child: MovingScale.of(scale: scale, child: child),
           ),
         );
       },

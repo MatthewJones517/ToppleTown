@@ -8,8 +8,10 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
 import 'dev_args.dart';
+import 'frame_stats.dart';
 
 export 'dev_args.dart';
+export 'frame_stats.dart';
 
 /// Runs [body] (which should call runApp) with the dev plumbing installed:
 /// print/debugPrint and uncaught errors are mirrored to [DevArgs.logFile], and
@@ -28,6 +30,12 @@ void runWithDevHarness(DevArgs args, void Function() body) {
         previousOnError?.call(details);
       };
       if (args.logFps) _FpsLogger().start();
+      if (args.frameStats) {
+        FrameStats.start(
+          args.captureDir ??
+              (args.logFile == null ? null : File(args.logFile!).parent.path),
+        );
+      }
       body();
     },
     (error, stack) {
@@ -36,6 +44,12 @@ void runWithDevHarness(DevArgs args, void Function() body) {
     },
     zoneSpecification: ZoneSpecification(
       print: (self, parent, zone, line) {
+        // Scenario steps and game events tag the frame they happened on.
+        if (FrameStats.enabled &&
+            !line.startsWith('[fps]') &&
+            !line.startsWith('[frames]')) {
+          FrameStats.mark(line);
+        }
         log?.writeln(line);
         parent.print(zone, line);
       },
@@ -108,6 +122,7 @@ class _CaptureHarnessState extends State<CaptureHarness> {
           _remaining--;
           if (_remaining == 0 && widget.args.exitAfterCapture) {
             debugPrint('[capture] done, exiting');
+            await FrameStats.finish();
             await stdout.flush();
             exit(0);
           }

@@ -161,6 +161,10 @@ class Scenario {
     this.then = '',
     this.usePointer = false,
     this.pauseAt = 0,
+    this.menuSeconds = 0,
+    this.sweepDeg = 0,
+    this.afterSeconds = 0,
+    this.lingerSeconds = 0,
   });
 
   /// 'menu', 'level' or 'play'.
@@ -188,6 +192,19 @@ class Scenario {
   /// [pauseSeconds], then resume (to check that pausing freezes the world).
   final double pauseAt;
   static const double pauseSeconds = 1.5;
+
+  /// How long to sit on the menu before the level starts.
+  final double menuSeconds;
+
+  /// When above zero: while the pull is held the aim swings this many
+  /// degrees side to side (and half as far up and down), then returns to
+  /// the shot before it is let go.
+  final double sweepDeg;
+
+  /// Waits between the last shot and the [then] step, and between that and
+  /// the end of the scenario.
+  final double afterSeconds;
+  final double lingerSeconds;
 
   bool get startsLevel => level != null;
 
@@ -224,6 +241,10 @@ class Scenario {
     var then = '';
     var usePointer = false;
     var pauseAt = 0.0;
+    var menuSeconds = 0.0;
+    var sweepDeg = 0.0;
+    var afterSeconds = 0.0;
+    var lingerSeconds = 0.0;
     for (final token in rest) {
       final eq = token.indexOf('=');
       if (eq > 0) {
@@ -240,6 +261,14 @@ class Scenario {
             pauseAt = double.tryParse(value) ?? 0;
           case 'input':
             usePointer = value == 'pointer';
+          case 'menu':
+            menuSeconds = double.tryParse(value) ?? 0;
+          case 'sweep':
+            sweepDeg = double.tryParse(value) ?? 0;
+          case 'after':
+            afterSeconds = double.tryParse(value) ?? 0;
+          case 'linger':
+            lingerSeconds = double.tryParse(value) ?? 0;
           default:
             debugPrint('[scenario] unknown option "$token"');
         }
@@ -261,6 +290,10 @@ class Scenario {
       then: then,
       usePointer: usePointer,
       pauseAt: pauseAt,
+      menuSeconds: menuSeconds,
+      sweepDeg: sweepDeg,
+      afterSeconds: afterSeconds,
+      lingerSeconds: lingerSeconds,
     );
   }
 
@@ -301,6 +334,8 @@ enum _Step {
   holding,
   flying,
   resting,
+  after,
+  lingering,
   done,
 }
 
@@ -343,10 +378,27 @@ class ScenarioRunner {
     if (!scenario.startsLevel) return;
     game.onFrame = _onFrame;
     game.loaded.then((_) {
-      game.startLevel(scenario.levelIndex(game.levelSpecs));
-      // With no shots the level is simply left to a human.
-      _go(scenario.shots.isEmpty ? _Step.done : _Step.waitAim);
+      if (scenario.menuSeconds > 0) {
+        Timer(
+          Duration(milliseconds: (scenario.menuSeconds * 1000).round()),
+          _start,
+        );
+      } else {
+        _start();
+      }
     }, onError: (Object _) {});
+  }
+
+  void _start() {
+    game.startLevel(scenario.levelIndex(game.levelSpecs));
+    if (scenario.shots.isNotEmpty) {
+      _go(_Step.waitAim);
+    } else if (scenario.lingerSeconds > 0) {
+      _finish();
+    } else {
+      // With no shots the level is simply left to a human.
+      _go(_Step.done);
+    }
   }
 
   void _log(String message) =>
@@ -490,7 +542,34 @@ class ScenarioRunner {
           );
         }
         if (u >= 1) _go(_Step.holding);
+      case _Step.after:
+        if (_stepTime < scenario.afterSeconds) break;
+        switch (scenario.then) {
+          case 'menu':
+            game.showMenu();
+          case 'restart':
+            game.restartLevel();
+          case 'next':
+            game.startLevel(game.levelIndex + 1);
+        }
+        _go(_Step.lingering);
+      case _Step.lingering:
+        if (_stepTime < scenario.lingerSeconds) break;
+        _go(_Step.done);
+        _log('scenario over');
+        onDone?.call();
       case _Step.holding:
+        if (scenario.sweepDeg > 0 && !scenario.usePointer) {
+          // Back on the shot for the last 0.6 s, so the smoothing settles.
+          final swinging = _stepTime < scenario.holdSeconds - 0.6;
+          final a = swinging ? _stepTime * 2 * math.pi : 0.0;
+          game.setAim(
+            yawDeg: _aim.yawDeg + scenario.sweepDeg * math.sin(a * 0.7),
+            pitchDeg:
+                _aim.pitchDeg + scenario.sweepDeg * 0.5 * math.sin(a * 0.45),
+            power: _aim.power * (swinging ? 0.85 + 0.15 * math.cos(a) : 1),
+          );
+        }
         if (_stepTime >= scenario.holdSeconds * 0.6) _snap('1_pull');
         if (_stepTime >= scenario.holdSeconds) {
           final shown = game.aim;
@@ -717,16 +796,15 @@ class ScenarioRunner {
     binding.handlePointerEvent(event);
   }
 
+  // The shots are over: the then= step and the end of the scenario follow
+  // from the frame loop, after the waits the scenario asks for.
   void _finish() {
-    if (_step == _Step.done) return;
-    _go(_Step.done);
-    _log('finished in phase ${game.phase.name}');
-    switch (scenario.then) {
-      case 'menu':
-        game.showMenu();
-      case 'restart':
-        game.restartLevel();
+    if (_step == _Step.done ||
+        _step == _Step.after ||
+        _step == _Step.lingering) {
+      return;
     }
-    onDone?.call();
+    _go(_Step.after);
+    _log('finished in phase ${game.phase.name}');
   }
 }

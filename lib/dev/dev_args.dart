@@ -15,6 +15,12 @@
 ///                            (defaults to CAPTURE_DIR/app.log when capturing)
 ///   --log-fps                print one frame-timing line per second
 ///   --time-scale=X           simulation speed multiplier (1 = real time)
+///   --frame-stats            record every frame's timings and, when the run
+///                            ends, write CAPTURE_DIR/frames.csv and a
+///                            "[frames]" summary (lib/dev/frame_stats.dart)
+///   --no-png                 scripted scenarios skip their PNG captures,
+///                            which stall the frame they are taken on; use it
+///                            with --frame-stats
 class DevArgs {
   const DevArgs({
     this.scenario = '',
@@ -24,6 +30,8 @@ class DevArgs {
     this.logFile,
     this.logFps = false,
     this.timeScale = 1.0,
+    this.frameStats = false,
+    this.noPng = false,
     this.extra = const [],
   });
 
@@ -37,6 +45,8 @@ class DevArgs {
   final String? logFile;
   final bool logFps;
   final double timeScale;
+  final bool frameStats;
+  final bool noPng;
 
   /// Arguments this parser did not recognise, in order.
   final List<String> extra;
@@ -51,6 +61,8 @@ class DevArgs {
     String? logFile;
     var logFps = false;
     var timeScale = 1.0;
+    var frameStats = false;
+    var noPng = false;
     final extra = <String>[];
     var inCaptureTimes = false;
 
@@ -86,6 +98,10 @@ class DevArgs {
           logFps = true;
         case '--time-scale':
           timeScale = double.tryParse(value) ?? 1.0;
+        case '--frame-stats':
+          frameStats = true;
+        case '--no-png':
+          noPng = true;
         default:
           extra.add(arg);
       }
@@ -103,6 +119,8 @@ class DevArgs {
       logFile: logFile,
       logFps: logFps,
       timeScale: timeScale,
+      frameStats: frameStats,
+      noPng: noPng,
       extra: extra,
     );
   }

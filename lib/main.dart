@@ -51,6 +51,19 @@
 //                                    Shots given as numbers are always made
 //                                    by calling the game: the gesture has
 //                                    no way to ask for an elevation.
+//                 menu=SECONDS       sit on the menu this long before the
+//                                    level starts (also for level:L), so the
+//                                    intro is not measured against loading
+//                 sweep=DEGREES      while the pull is held, swing the aim
+//                                    this far side to side and half as far
+//                                    up and down (use with a long hold=)
+//                 after=SECONDS      wait this long after the last shot
+//                                    before the then= step (the results
+//                                    tally takes about 6 s)
+//                 linger=SECONDS     keep running this long after the then=
+//                                    step before the scenario ends (also for
+//                                    level:L, which otherwise never ends)
+//               then= also takes next (the level after this one).
 //
 //   --scenario=demo            the same as play:0:0/14/0.6:11/14/0.6:-12/14/0.55
 //   --scenario=stress          the stress wall with two canned shots, for
@@ -75,6 +88,7 @@ import 'dart:io';
 import 'dart:ui' show AppExitResponse;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:vector_math/vector_math.dart' show Vector3;
 
 import 'audio/soloud_game_audio.dart';
 import 'dev/capture.dart';
@@ -88,6 +102,7 @@ import 'game/scenario.dart';
 import 'game/slingshot_game.dart';
 import 'render/stylized_visuals.dart';
 import 'ui/app.dart' as ui;
+import 'ui/widgets/motion.dart' show MovingScale;
 
 // The pieces the game is assembled from.
 //
@@ -97,6 +112,21 @@ import 'ui/app.dart' as ui;
 //   --silent      no sound (also the default whenever --capture-dir is set,
 //                 so scripted capture runs stay quiet)
 //   --sound       force sound on even in a capture run
+//   --render-stats  with --frame-stats, log the 3D renderer's per-pass draw
+//                 counts and encode times every two seconds
+//   --gpu-frames=N  override Scene.maxGpuFramesInFlight (see where the game
+//                 sets it in lib/game/slingshot_game.dart), to measure it
+//   --layer-scale  draw cards, panels and popups that are changing size as
+//                 a stretched picture (MovingScale in
+//                 lib/ui/widgets/motion.dart), to measure it and look at it
+//
+// With --frame-stats (lib/dev/frame_stats.dart) every frame is tagged with
+// the game phase and every sound call is timed, and the report is written
+// before a scripted run quits. Stutter hunting, with sound as players have
+// it and without the PNG captures that stall a frame:
+//
+//   slingshot.exe --scenario=play:0:-3.38/20/0.380:menu=2:after=7:then=restart:linger=5 \
+//       --capture-dir=$D --exit-after-capture --frame-stats --no-png --sound
 
 /// How the game looks.
 GameVisuals createVisuals() => StylizedVisuals();
@@ -108,7 +138,44 @@ GameAudio createAudio(DevArgs args) {
       args.extra.contains('--silent') ||
       (args.captureDir != null && !args.extra.contains('--sound'));
   if (quiet) return const SilentAudio();
-  return ui.MuteGate(SoloudGameAudio());
+  final GameAudio audio = SoloudGameAudio();
+  return ui.MuteGate(args.frameStats ? _TimedAudio(audio) : audio);
+}
+
+/// Reports every sound call to [FrameStats]: which sound, on which frame,
+/// and how long the call kept the UI thread.
+class _TimedAudio implements GameAudio {
+  _TimedAudio(this.inner);
+
+  final GameAudio inner;
+
+  @override
+  Future<void> load() => inner.load();
+
+  @override
+  void play(Sfx sfx, {double volume = 1, double pitch = 1, Vector3? position}) {
+    FrameStats.mark('sfx:${sfx.name}');
+    FrameStats.time(
+      'audio',
+      () => inner.play(sfx, volume: volume, pitch: pitch, position: position),
+    );
+  }
+
+  @override
+  void setLoop(SfxLoop loop, {required double volume, double pitch = 1}) {
+    FrameStats.mark('loop:${loop.name}=${volume.toStringAsFixed(2)}');
+    FrameStats.time(
+      'audio',
+      () => inner.setLoop(loop, volume: volume, pitch: pitch),
+    );
+  }
+
+  @override
+  void setListener(Vector3 position, Vector3 forward) =>
+      FrameStats.time('audio', () => inner.setListener(position, forward));
+
+  @override
+  void dispose() => inner.dispose();
 }
 
 /// The interface drawn over the game.
@@ -165,6 +232,13 @@ class _ToppleTownAppState extends State<ToppleTownApp> {
       audio: audio,
       levels: scenario.levelsFor(Levels.all()),
     );
+    for (final arg in args.extra) {
+      if (arg.startsWith('--gpu-frames=')) {
+        final frames = int.tryParse(arg.substring('--gpu-frames='.length));
+        if (frames != null) game.scene.maxGpuFramesInFlight = frames;
+      }
+      if (arg == '--layer-scale') MovingScale.throughLayer = true;
+    }
     game
       ..devTimeScale = args.timeScale
       // The capture clock starts with the first frame of the loaded scene.
@@ -175,7 +249,9 @@ class _ToppleTownAppState extends State<ToppleTownApp> {
     ScenarioRunner(
       game,
       scenario,
-      capture: args.captureDir == null ? null : CaptureHarness.captureNow,
+      capture: args.captureDir == null || args.noPng
+          ? null
+          : CaptureHarness.captureNow,
       onDone: () {
         // Timed captures quit by themselves; a purely scripted run quits
         // here, after the last scripted frame has had time to be written.
@@ -184,11 +260,59 @@ class _ToppleTownAppState extends State<ToppleTownApp> {
             args.captureAt.isEmpty) {
           Future<void>.delayed(
             const Duration(milliseconds: 900),
-            () => exit(0),
+            () => FrameStats.finish().whenComplete(() => exit(0)),
           );
         }
       },
     ).attach();
+    if (FrameStats.enabled) {
+      final scripted = game.onFrame;
+      game.onFrame = (dt) {
+        scripted?.call(dt);
+        FrameStats.gameDt(dt);
+      };
+      FrameStats.describe = () => game.paused ? 'paused' : game.phase.name;
+      FrameStats.heldCount = () => game.scene.pacedFrameCount;
+      // What the 3D renderer did for this frame: the time the UI thread
+      // spent encoding each pass, the draw calls, and any pipeline built on
+      // the spot (a first-use shader compile, which is a hitch).
+      var lastRendered = -1;
+      final logPasses = args.extra.contains('--render-stats');
+      FrameStats.endOfFrame = () {
+        final frame = game.scene.renderStats.latest;
+        if (frame == null || frame.frameIndex == lastRendered) return;
+        lastRendered = frame.frameIndex;
+        if (logPasses && frame.frameIndex % 288 == 0) {
+          debugPrint(
+            '[render-stats] ${game.phase.name} cpu ${frame.cpuMicros} us, '
+            '${frame.counters.toJson()}',
+          );
+          for (final view in frame.views) {
+            for (final pass in view.passes) {
+              final c = pass.counters;
+              debugPrint(
+                '[render-stats]   ${pass.name.padRight(14)} '
+                '${pass.cpuMicros.toString().padLeft(5)} us  draws ${c.draws} '
+                'instances ${c.instances} submitted ${c.submitted} '
+                'culled ${c.culled} binds ${c.pipelineBinds} '
+                'batches ${c.batches} (${c.batchedItems} items)',
+              );
+            }
+          }
+        }
+        FrameStats.cost('render', frame.cpuMicros);
+        FrameStats.count('draws', frame.counters.draws);
+        for (final view in frame.views) {
+          for (final pass in view.passes) {
+            FrameStats.cost('pass:${pass.name}', pass.cpuMicros);
+          }
+        }
+        if (frame.counters.pipelineBuilds > 0) {
+          FrameStats.count('pipelineBuilds', frame.counters.pipelineBuilds);
+          FrameStats.mark('pipeline built x${frame.counters.pipelineBuilds}');
+        }
+      };
+    }
     _game = game;
     _root = buildGameRoot(game, audio, args);
     // Closing the window does not dispose the widget tree, so shut the game
