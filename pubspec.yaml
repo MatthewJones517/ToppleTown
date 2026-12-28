@@ -1,4 +1,4 @@
-name: slingshot
+name: topple_town
 description: "Topple Town: a 3D physics slingshot game built on flutter_scene."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.

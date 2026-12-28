@@ -6,9 +6,9 @@
 /// screen. A dev scenario that names one gets it appended to the game's
 /// levels (see SlingshotGame):
 ///
-///   slingshot.exe --scenario=play:keep:@0:@3 --capture-dir=...
-///   slingshot.exe --scenario=play:near:@1
-///   slingshot.exe --scenario=play:far:@4
+///   topple_town.exe --scenario=play:keep:@0:@3 --capture-dir=...
+///   topple_town.exe --scenario=play:near:@1
+///   topple_town.exe --scenario=play:far:@4
 library;
 
 import 'package:vector_math/vector_math.dart' as vm;

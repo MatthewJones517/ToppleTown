@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:slingshot/dev/dev_args.dart';
+import 'package:topple_town/dev/dev_args.dart';
 
 void main() {
   test('parses capture and scenario arguments', () {

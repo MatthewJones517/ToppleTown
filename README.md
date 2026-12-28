@@ -37,7 +37,7 @@ flutter run -d windows --enable-flutter-gpu
 
 `--enable-flutter-gpu` is needed by `flutter run` only. A built executable
 (`flutter build windows`, then
-`build/windows/x64/runner/Release/slingshot.exe`) turns Flutter GPU on by
+`build/windows/x64/runner/Release/topple_town.exe`) turns Flutter GPU on by
 itself.
 
 ## Tests

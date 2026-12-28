@@ -5,12 +5,12 @@ import 'dart:ui' show AppExitResponse, AppExitType;
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:slingshot/dev/dev_args.dart';
-import 'package:slingshot/game/contract/hud.dart';
-import 'package:slingshot/main.dart' show ToppleTownApp;
-import 'package:slingshot/ui/dev/fake_game_controller.dart';
-import 'package:slingshot/ui/keys.dart';
-import 'package:slingshot/ui/screens/loading_screen.dart';
+import 'package:topple_town/dev/dev_args.dart';
+import 'package:topple_town/game/contract/hud.dart';
+import 'package:topple_town/main.dart' show ToppleTownApp;
+import 'package:topple_town/ui/dev/fake_game_controller.dart';
+import 'package:topple_town/ui/keys.dart';
+import 'package:topple_town/ui/screens/loading_screen.dart';
 
 import 'support.dart';
 

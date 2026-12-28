@@ -1,7 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:slingshot/game/contract/audio.dart';
+import 'package:topple_town/game/contract/audio.dart';
 
 /// The real sound files on disk. Nothing else looks at them: the other audio
 /// tests load through a fake, pubspec.yaml lists the whole assets/audio

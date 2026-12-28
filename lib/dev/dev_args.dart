@@ -3,7 +3,7 @@
 /// The Windows runner forwards everything after the exe name, so the same
 /// built exe can be re-run with different arguments without a rebuild:
 ///
-///   slingshot.exe --scenario=perf150 --capture-dir=C:/tmp/cap --capture-at=1,3
+///   topple_town.exe --scenario=perf150 --capture-dir=C:/tmp/cap --capture-at=1,3
 ///
 /// Recognised arguments (all optional, unknown ones are kept in [extra]):
 ///   --scenario=NAME          free-form; code reads DevArgs.current.scenario

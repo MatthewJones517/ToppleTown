@@ -6,13 +6,13 @@
 import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:slingshot/game/camera_director.dart';
-import 'package:slingshot/game/camera_fixtures.dart';
-import 'package:slingshot/game/contract/catalog.dart';
-import 'package:slingshot/game/contract/level_spec.dart';
-import 'package:slingshot/game/levels.dart';
-import 'package:slingshot/game/sling.dart';
-import 'package:slingshot/game/tuning.dart';
+import 'package:topple_town/game/camera_director.dart';
+import 'package:topple_town/game/camera_fixtures.dart';
+import 'package:topple_town/game/contract/catalog.dart';
+import 'package:topple_town/game/contract/level_spec.dart';
+import 'package:topple_town/game/levels.dart';
+import 'package:topple_town/game/sling.dart';
+import 'package:topple_town/game/tuning.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
 const double _dt = 1 / 60;

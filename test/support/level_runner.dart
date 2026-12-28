@@ -56,16 +56,16 @@
 
 import 'dart:math' as math;
 
-import 'package:slingshot/game/contract/hud.dart';
-import 'package:slingshot/game/contract/level_spec.dart';
-import 'package:slingshot/game/game_sim.dart';
-import 'package:slingshot/game/sling.dart';
+import 'package:topple_town/game/contract/hud.dart';
+import 'package:topple_town/game/contract/level_spec.dart';
+import 'package:topple_town/game/game_sim.dart';
+import 'package:topple_town/game/sling.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
 import 'headless_physics.dart';
 
-export 'package:slingshot/game/game_sim.dart';
-export 'package:slingshot/game/sling.dart';
+export 'package:topple_town/game/game_sim.dart';
+export 'package:topple_town/game/sling.dart';
 
 class StabilityReport {
   StabilityReport({

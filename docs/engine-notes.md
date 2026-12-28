@@ -23,14 +23,14 @@ flutter run -d windows --enable-flutter-gpu -a --scenario=perf150 -a --log-fps
 ```
 
 Built exes (re-run with different arguments, no rebuild):
-`build/windows/x64/runner/{Debug,Profile,Release}/slingshot.exe`. The runner enables Flutter GPU
+`build/windows/x64/runner/{Debug,Profile,Release}/topple_town.exe`. The runner enables Flutter GPU
 itself (`windows/runner/main.cpp`), so the exe needs no flag.
 
 Capture frames and console to files (`captures/` is gitignored):
 
 ```sh
 D=$PWD/captures/mine; mkdir -p $D
-build/windows/x64/runner/Debug/slingshot.exe --capture-dir=$D --capture-at=0.5,2.0,6.0 \
+build/windows/x64/runner/Debug/topple_town.exe --capture-dir=$D --capture-at=0.5,2.0,6.0 \
     --exit-after-capture --log-fps > $D/console.log 2>&1
 ```
 

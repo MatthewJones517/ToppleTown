@@ -1,8 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:slingshot/ui/dev/fake_game_controller.dart';
-import 'package:slingshot/ui/progress.dart';
-import 'package:slingshot/ui/screens/level_select.dart';
+import 'package:topple_town/ui/dev/fake_game_controller.dart';
+import 'package:topple_town/ui/progress.dart';
+import 'package:topple_town/ui/screens/level_select.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

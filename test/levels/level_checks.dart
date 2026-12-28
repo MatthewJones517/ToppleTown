@@ -5,8 +5,8 @@
 
 import 'dart:math' as math;
 
-import 'package:slingshot/game/contract/catalog.dart';
-import 'package:slingshot/game/contract/level_spec.dart';
+import 'package:topple_town/game/contract/catalog.dart';
+import 'package:topple_town/game/contract/level_spec.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
 /// The structure zone of the world conventions (lib/game/contract).

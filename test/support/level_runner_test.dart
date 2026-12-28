@@ -4,8 +4,8 @@
 // itself, so --dart-define=STEPS_PER_FRAME does not change what is checked.
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:slingshot/game/contract/catalog.dart';
-import 'package:slingshot/game/contract/level_spec.dart';
+import 'package:topple_town/game/contract/catalog.dart';
+import 'package:topple_town/game/contract/level_spec.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
 import 'level_runner.dart';

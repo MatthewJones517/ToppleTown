@@ -1,7 +1,7 @@
 /// Audio bench: a tiny separate entry point for the game's sound.
 ///
 ///   flutter build windows --debug -t lib/dev/audio_main.dart
-///   build/windows/x64/runner/Debug/slingshot.exe --scenario=auto \
+///   build/windows/x64/runner/Debug/topple_town.exe --scenario=auto \
 ///       --log-file=C:/abs/path/audio.log
 ///
 /// Without a scenario it shows a button for every sound and loop, the mix

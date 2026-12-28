@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.example.slingshot"
+    namespace = "com.example.topple_town"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -16,7 +16,7 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.example.slingshot"
+        applicationId = "com.example.topple_town"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion

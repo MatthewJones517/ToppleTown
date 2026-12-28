@@ -1,9 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:slingshot/ui/app.dart';
-import 'package:slingshot/ui/dev/fake_game_controller.dart';
-import 'package:slingshot/ui/keys.dart';
+import 'package:topple_town/ui/app.dart';
+import 'package:topple_town/ui/dev/fake_game_controller.dart';
+import 'package:topple_town/ui/keys.dart';
 
 import 'support.dart';
 

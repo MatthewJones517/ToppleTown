@@ -4,12 +4,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:slingshot/game/contract/catalog.dart';
-import 'package:slingshot/render/kit_assets.dart';
-import 'package:slingshot/render/particles.dart';
-import 'package:slingshot/render/slingshot_visual.dart';
-import 'package:slingshot/render/terrain.dart';
-import 'package:slingshot/render/toon_materials.dart';
+import 'package:topple_town/game/contract/catalog.dart';
+import 'package:topple_town/render/kit_assets.dart';
+import 'package:topple_town/render/particles.dart';
+import 'package:topple_town/render/slingshot_visual.dart';
+import 'package:topple_town/render/terrain.dart';
+import 'package:topple_town/render/toon_materials.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
 void main() {

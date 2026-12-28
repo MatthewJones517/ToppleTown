@@ -83,7 +83,7 @@
 // line with its time, which is how to pick --capture-at times.
 //
 //   D=$PWD/captures/demo; mkdir -p $D
-//   build/windows/x64/runner/Debug/slingshot.exe --scenario=demo \
+//   build/windows/x64/runner/Debug/topple_town.exe --scenario=demo \
 //       --capture-dir=$D --exit-after-capture > $D/console.log 2>&1
 
 import 'dart:io';
@@ -133,7 +133,7 @@ import 'ui/widgets/motion.dart' show MovingScale;
 // before a scripted run quits. Stutter hunting, with sound as players have
 // it and without the PNG captures that stall a frame:
 //
-//   slingshot.exe --scenario=play:0:-3.38/20/0.380:menu=2:after=7:then=restart:linger=5 \
+//   topple_town.exe --scenario=play:0:-3.38/20/0.380:menu=2:after=7:then=restart:linger=5 \
 //       --capture-dir=$D --exit-after-capture --frame-stats --no-png --sound
 
 void main(List<String> arguments) {

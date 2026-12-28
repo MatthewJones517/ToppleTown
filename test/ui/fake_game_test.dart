@@ -2,10 +2,10 @@
 // it gets a few checks of its own.
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:slingshot/game/contract/hud.dart';
-import 'package:slingshot/ui/app.dart';
-import 'package:slingshot/ui/dev/fake_game_controller.dart';
-import 'package:slingshot/ui/keys.dart';
+import 'package:topple_town/game/contract/hud.dart';
+import 'package:topple_town/ui/app.dart';
+import 'package:topple_town/ui/dev/fake_game_controller.dart';
+import 'package:topple_town/ui/keys.dart';
 
 import 'support.dart';
 

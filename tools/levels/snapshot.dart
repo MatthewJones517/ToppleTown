@@ -5,9 +5,9 @@
 
 import 'dart:math' as math;
 
-import 'package:slingshot/game/contract/catalog.dart';
-import 'package:slingshot/game/contract/level_spec.dart';
-import 'package:slingshot/game/game_sim.dart';
+import 'package:topple_town/game/contract/catalog.dart';
+import 'package:topple_town/game/contract/level_spec.dart';
+import 'package:topple_town/game/game_sim.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
 /// A color as (red, green, blue), each 0 to 255.

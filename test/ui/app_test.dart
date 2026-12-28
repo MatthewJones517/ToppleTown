@@ -1,14 +1,14 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:slingshot/game/contract/audio.dart';
-import 'package:slingshot/game/contract/catalog.dart';
-import 'package:slingshot/game/contract/hud.dart';
-import 'package:slingshot/ui/app.dart';
-import 'package:slingshot/ui/dev/fake_game_controller.dart';
-import 'package:slingshot/ui/keys.dart';
-import 'package:slingshot/ui/screens/game_hud.dart';
-import 'package:slingshot/ui/widgets/outlined_text.dart';
+import 'package:topple_town/game/contract/audio.dart';
+import 'package:topple_town/game/contract/catalog.dart';
+import 'package:topple_town/game/contract/hud.dart';
+import 'package:topple_town/ui/app.dart';
+import 'package:topple_town/ui/dev/fake_game_controller.dart';
+import 'package:topple_town/ui/keys.dart';
+import 'package:topple_town/ui/screens/game_hud.dart';
+import 'package:topple_town/ui/widgets/outlined_text.dart';
 
 import 'support.dart';
 

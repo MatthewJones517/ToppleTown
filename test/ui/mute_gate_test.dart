@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:slingshot/game/contract/audio.dart';
-import 'package:slingshot/ui/sounds.dart';
+import 'package:topple_town/game/contract/audio.dart';
+import 'package:topple_town/ui/sounds.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
 /// Writes down each sound and each loop level it is asked for.

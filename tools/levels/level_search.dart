@@ -59,9 +59,9 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:slingshot/game/contract/level_spec.dart';
-import 'package:slingshot/game/levels.dart';
-import 'package:slingshot/game/tuning.dart';
+import 'package:topple_town/game/contract/level_spec.dart';
+import 'package:topple_town/game/levels.dart';
+import 'package:topple_town/game/tuning.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
 import '../../test/support/level_runner.dart';

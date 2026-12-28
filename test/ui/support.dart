@@ -3,9 +3,9 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:slingshot/game/contract/audio.dart';
-import 'package:slingshot/ui/app.dart';
-import 'package:slingshot/ui/dev/fake_game_controller.dart';
+import 'package:topple_town/game/contract/audio.dart';
+import 'package:topple_town/ui/app.dart';
+import 'package:topple_town/ui/dev/fake_game_controller.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
 /// Golden pictures here are for looking at, and behaviour is checked by

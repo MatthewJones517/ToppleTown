@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 
-import 'package:slingshot/audio/audio_backend.dart';
-import 'package:slingshot/audio/soloud_game_audio.dart';
+import 'package:topple_town/audio/audio_backend.dart';
+import 'package:topple_town/audio/soloud_game_audio.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
 /// One fade a [FakeVoice] was asked for: where to, and over how long.

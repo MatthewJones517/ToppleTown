@@ -1,12 +1,12 @@
 // The rules of the game, exercised headless through the level runner.
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:slingshot/game/contract/catalog.dart';
-import 'package:slingshot/game/contract/hud.dart';
-import 'package:slingshot/game/contract/level_spec.dart';
-import 'package:slingshot/game/contract/scoring.dart';
-import 'package:slingshot/game/levels.dart';
-import 'package:slingshot/game/tuning.dart';
+import 'package:topple_town/game/contract/catalog.dart';
+import 'package:topple_town/game/contract/hud.dart';
+import 'package:topple_town/game/contract/level_spec.dart';
+import 'package:topple_town/game/contract/scoring.dart';
+import 'package:topple_town/game/levels.dart';
+import 'package:topple_town/game/tuning.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
 import '../support/level_runner.dart';

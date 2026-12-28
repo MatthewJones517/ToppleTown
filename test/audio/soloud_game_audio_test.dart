@@ -1,8 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:slingshot/audio/audio_backend.dart';
-import 'package:slingshot/audio/audio_mix.dart';
-import 'package:slingshot/audio/soloud_game_audio.dart';
-import 'package:slingshot/game/contract/audio.dart';
+import 'package:topple_town/audio/audio_backend.dart';
+import 'package:topple_town/audio/audio_mix.dart';
+import 'package:topple_town/audio/soloud_game_audio.dart';
+import 'package:topple_town/game/contract/audio.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
 import 'fake_backend.dart';
