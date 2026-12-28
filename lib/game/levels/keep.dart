@@ -7,97 +7,34 @@ import '../contract/catalog.dart';
 import '../contract/level_spec.dart';
 import 'level_builder.dart';
 
+/// The rock the castle stands on: the height of its flat top above the
+/// ground, and how far downrange of the slingshot its middle is (world z).
+const double _rockTop = platformCliffDepth;
+const double _rockZ = -27.5;
+
+// The castle's three rows, front to back: how far each stands toward the
+// camera from the middle of the rock.
+const double _curtainWallTowardCamera = 1.2;
+const double _kingsTowerTowardCamera = -0.5;
+const double _backRowTowardCamera = -1.9;
+
+/// The top of the curtain wall's two courses of stone, above the rock.
+const double _curtainWallTop = 1.2;
+
 LevelSpec keepOfTheVeryTallKing() {
-  const top = platformCliffDepth;
-  const z = -27.5;
   final level = LevelBuilder();
-  level.at(0, 0, z).cliff(0, top, 0);
-  final keep = level.at(0, top, z);
+  level.at(0, 0, _rockZ).cliff(along: 0, top: _rockTop, towardCamera: 0);
 
-  // Curtain wall along the front of the rock, with a gate in the middle.
-  const wall = 1.2;
-  for (final u in [-3.0, -1.8, 1.8, 3.0]) {
-    keep.put(BlockKind.stoneBlock, u, 0, wall);
-    keep.put(BlockKind.stoneBlock, u, 0.6, wall);
-  }
-  keep.put(BlockKind.stonePillar, -0.95, 0, wall);
-  keep.put(BlockKind.stonePillar, 0.95, 0, wall);
-  keep.put(BlockKind.stoneSlab, 0, 1.6, wall);
-  // Merlons on the left; on the right, the jester's diving board, held
-  // down by one stone and sticking out over the drop.
-  keep.put(BlockKind.stoneCube, -3.3, 1.2, wall);
-  keep.put(BlockKind.stoneCube, -2.1, 1.2, wall);
-  keep.put(BlockKind.stoneCube, 1.5, 1.2, wall);
-  keep.put(BlockKind.woodPlankLong, 3.4, 1.2, wall);
-  keep.put(BlockKind.stoneCube, 2.5, 1.4, wall);
+  final keep = level.at(0, _rockTop, _rockZ);
+  _buildCurtainWall(keep);
+  _buildKingsTower(keep);
+  _buildBackRow(keep);
+  _placeCastleVillagers(keep);
 
-  // The king's tower: two stone storeys, a wooden one, and a spindly top.
-  const tower = -0.5;
-  keep.put(BlockKind.stonePillar, -0.95, 0, tower);
-  keep.put(BlockKind.stonePillar, 0.95, 0, tower);
-  keep.put(BlockKind.stoneSlab, 0, 1.6, tower);
-  keep.put(BlockKind.stonePillar, -0.7, 1.9, tower);
-  keep.put(BlockKind.stonePillar, 0.7, 1.9, tower);
-  keep.put(BlockKind.stoneSlab, 0, 3.5, tower);
-  keep.put(BlockKind.woodPost, -0.8, 3.8, tower);
-  keep.put(BlockKind.woodPost, 0.8, 3.8, tower);
-  keep.put(BlockKind.woodPlankLong, 0, 5.4, tower);
-  keep.put(BlockKind.woodPost, -0.4, 5.6, tower);
-  keep.put(BlockKind.woodPost, 0.4, 5.6, tower);
-  keep.put(BlockKind.woodPlankShort, 0, 7.2, tower);
-  // Buttress stones against its feet, and two crates behind the wall.
-  keep.put(BlockKind.stoneCube, -1.5, 0, tower);
-  keep.put(BlockKind.stoneCube, 1.5, 0, tower);
-  keep.put(BlockKind.woodCube, 2.6, 0, 0.2);
-  keep.put(BlockKind.woodCube, 2.6, 0.6, 0.2);
-
-  // A roofed guard tower at the back left and a store at the back right.
-  const back = -1.9;
-  keep.put(BlockKind.stonePillar, -2.95, 0, back);
-  keep.put(BlockKind.stonePillar, -1.05, 0, back);
-  keep.put(BlockKind.stoneSlab, -2.0, 1.6, back);
-  keep.put(BlockKind.woodPost, -2.8, 1.9, back);
-  keep.put(BlockKind.woodPost, -1.2, 1.9, back);
-  keep.put(BlockKind.woodPlankLong, -2.0, 3.5, back);
-  keep.put(BlockKind.woodRoof, -2.0, 3.7, back);
-  keep.put(BlockKind.stonePillar, 1.05, 0, back);
-  keep.put(BlockKind.stonePillar, 2.95, 0, back);
-  keep.put(BlockKind.stoneSlab, 2.0, 1.6, back);
-  keep.put(BlockKind.woodRoof, 2.0, 1.9, back);
-
-  keep.stand(VillagerKind.king, 0, 7.4, tower);
-  keep.stand(VillagerKind.jester, 4.3, 1.4, wall);
-  keep.stand(VillagerKind.knight, 0, 0, wall);
-  keep.stand(VillagerKind.knight, -2.0, 1.9, back);
-
-  // Left outwork: a stone guard hut with a wooden loft.
-  final hut = level.at(-6.6, 0, -23.2, yaw: 16);
-  hut.put(BlockKind.stonePillar, -0.95, 0, 0);
-  hut.put(BlockKind.stonePillar, 0.95, 0, 0);
-  hut.put(BlockKind.stoneSlab, 0, 1.6, 0);
-  hut.put(BlockKind.woodPostShort, -0.8, 1.9, 0);
-  hut.put(BlockKind.woodPostShort, 0.8, 1.9, 0);
-  hut.put(BlockKind.woodPlankLong, 0, 2.7, 0);
-  hut.put(BlockKind.woodRoof, 0, 2.9, 0);
-  hut.put(BlockKind.woodCube, 1.8, 0, 0);
-  hut.put(BlockKind.woodCube, 1.8, 0.6, 0);
-  hut.put(BlockKind.woodCube, 2.4, 0, 0);
-  hut.stand(VillagerKind.farmer, 0, 0, 0);
-
-  // Right outwork: a wooden lookout scaffold.
-  final lookout = level.at(6.6, 0, -23.2, yaw: -16);
-  lookout.put(BlockKind.woodPost, -1.0, 0, 0);
-  lookout.put(BlockKind.woodPost, 1.0, 0, 0);
-  lookout.put(BlockKind.woodPlankLong, 0, 1.6, 0);
-  lookout.put(BlockKind.woodPost, -0.8, 1.8, 0);
-  lookout.put(BlockKind.woodPost, 0.8, 1.8, 0);
-  lookout.put(BlockKind.woodPlankLong, 0, 3.4, 0);
-  lookout.put(BlockKind.woodCube, -0.9, 3.6, 0);
-  lookout.put(BlockKind.woodCube, 0.9, 3.6, 0);
-  lookout.put(BlockKind.stoneBlock, -2.0, 0, 0);
-  lookout.put(BlockKind.stoneCube, -2.0, 0.6, 0);
-  lookout.stand(VillagerKind.knight, 0, 3.6, 0);
-  lookout.stand(VillagerKind.farmer, 0, 0, 0);
+  // The outworks stand on the ground either side of the rock, each turned
+  // to face the slingshot.
+  _buildGuardHut(level.at(-6.6, 0, -23.2, yaw: 16));
+  _buildLookout(level.at(6.6, 0, -23.2, yaw: -16));
 
   return LevelSpec(
     id: 'keep',
@@ -118,4 +55,298 @@ LevelSpec keepOfTheVeryTallKing() {
     focus: vm.Vector3(0, 5.4, -26),
     focusRadius: 10,
   );
+}
+
+/// Curtain wall along the front of the rock, with a gate in the middle.
+void _buildCurtainWall(LevelBuilder keep) {
+  const towardCamera = _curtainWallTowardCamera;
+  for (final stoneAlong in [-3.0, -1.8, 1.8, 3.0]) {
+    keep.put(
+      BlockKind.stoneBlock,
+      along: stoneAlong,
+      bottom: 0,
+      towardCamera: towardCamera,
+    );
+    keep.put(
+      BlockKind.stoneBlock,
+      along: stoneAlong,
+      bottom: 0.6,
+      towardCamera: towardCamera,
+    );
+  }
+  keep.put(
+    BlockKind.stonePillar,
+    along: -0.95,
+    bottom: 0,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.stonePillar,
+    along: 0.95,
+    bottom: 0,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.stoneSlab,
+    along: 0,
+    bottom: 1.6,
+    towardCamera: towardCamera,
+  );
+  // Merlons on the left; on the right, the jester's diving board, held
+  // down by one stone and sticking out over the drop.
+  keep.put(
+    BlockKind.stoneCube,
+    along: -3.3,
+    bottom: _curtainWallTop,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.stoneCube,
+    along: -2.1,
+    bottom: _curtainWallTop,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.stoneCube,
+    along: 1.5,
+    bottom: _curtainWallTop,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.woodPlankLong,
+    along: 3.4,
+    bottom: _curtainWallTop,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.stoneCube,
+    along: 2.5,
+    bottom: 1.4,
+    towardCamera: towardCamera,
+  );
+}
+
+/// The king's tower: two stone storeys, a wooden one, and a spindly top.
+void _buildKingsTower(LevelBuilder keep) {
+  const towardCamera = _kingsTowerTowardCamera;
+  keep.put(
+    BlockKind.stonePillar,
+    along: -0.95,
+    bottom: 0,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.stonePillar,
+    along: 0.95,
+    bottom: 0,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.stoneSlab,
+    along: 0,
+    bottom: 1.6,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.stonePillar,
+    along: -0.7,
+    bottom: 1.9,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.stonePillar,
+    along: 0.7,
+    bottom: 1.9,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.stoneSlab,
+    along: 0,
+    bottom: 3.5,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.woodPost,
+    along: -0.8,
+    bottom: 3.8,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.woodPost,
+    along: 0.8,
+    bottom: 3.8,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.woodPlankLong,
+    along: 0,
+    bottom: 5.4,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.woodPost,
+    along: -0.4,
+    bottom: 5.6,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.woodPost,
+    along: 0.4,
+    bottom: 5.6,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.woodPlankShort,
+    along: 0,
+    bottom: 7.2,
+    towardCamera: towardCamera,
+  );
+  // Buttress stones against its feet, and two crates behind the wall.
+  keep.put(
+    BlockKind.stoneCube,
+    along: -1.5,
+    bottom: 0,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.stoneCube,
+    along: 1.5,
+    bottom: 0,
+    towardCamera: towardCamera,
+  );
+  keep.put(BlockKind.woodCube, along: 2.6, bottom: 0, towardCamera: 0.2);
+  keep.put(BlockKind.woodCube, along: 2.6, bottom: 0.6, towardCamera: 0.2);
+}
+
+/// A roofed guard tower at the back left and a store at the back right.
+void _buildBackRow(LevelBuilder keep) {
+  const towardCamera = _backRowTowardCamera;
+  keep.put(
+    BlockKind.stonePillar,
+    along: -2.95,
+    bottom: 0,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.stonePillar,
+    along: -1.05,
+    bottom: 0,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.stoneSlab,
+    along: -2.0,
+    bottom: 1.6,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.woodPost,
+    along: -2.8,
+    bottom: 1.9,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.woodPost,
+    along: -1.2,
+    bottom: 1.9,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.woodPlankLong,
+    along: -2.0,
+    bottom: 3.5,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.woodRoof,
+    along: -2.0,
+    bottom: 3.7,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.stonePillar,
+    along: 1.05,
+    bottom: 0,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.stonePillar,
+    along: 2.95,
+    bottom: 0,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.stoneSlab,
+    along: 2.0,
+    bottom: 1.6,
+    towardCamera: towardCamera,
+  );
+  keep.put(
+    BlockKind.woodRoof,
+    along: 2.0,
+    bottom: 1.9,
+    towardCamera: towardCamera,
+  );
+}
+
+/// The king on top of his tower, the jester out on the diving board, a
+/// knight in the gate and another in the guard tower.
+void _placeCastleVillagers(LevelBuilder keep) {
+  keep.stand(
+    VillagerKind.king,
+    along: 0,
+    soles: 7.4,
+    towardCamera: _kingsTowerTowardCamera,
+  );
+  keep.stand(
+    VillagerKind.jester,
+    along: 4.3,
+    soles: 1.4,
+    towardCamera: _curtainWallTowardCamera,
+  );
+  keep.stand(
+    VillagerKind.knight,
+    along: 0,
+    soles: 0,
+    towardCamera: _curtainWallTowardCamera,
+  );
+  keep.stand(
+    VillagerKind.knight,
+    along: -2.0,
+    soles: 1.9,
+    towardCamera: _backRowTowardCamera,
+  );
+}
+
+/// Left outwork: a stone guard hut with a wooden loft, crates beside it
+/// and a farmer inside.
+void _buildGuardHut(LevelBuilder hut) {
+  hut.put(BlockKind.stonePillar, along: -0.95, bottom: 0);
+  hut.put(BlockKind.stonePillar, along: 0.95, bottom: 0);
+  hut.put(BlockKind.stoneSlab, along: 0, bottom: 1.6);
+  hut.put(BlockKind.woodPostShort, along: -0.8, bottom: 1.9);
+  hut.put(BlockKind.woodPostShort, along: 0.8, bottom: 1.9);
+  hut.put(BlockKind.woodPlankLong, along: 0, bottom: 2.7);
+  hut.put(BlockKind.woodRoof, along: 0, bottom: 2.9);
+  hut.put(BlockKind.woodCube, along: 1.8, bottom: 0);
+  hut.put(BlockKind.woodCube, along: 1.8, bottom: 0.6);
+  hut.put(BlockKind.woodCube, along: 2.4, bottom: 0);
+  hut.stand(VillagerKind.farmer, along: 0, soles: 0);
+}
+
+/// Right outwork: a wooden lookout scaffold with a knight on top, a farmer
+/// underneath and a pile of stone beside it.
+void _buildLookout(LevelBuilder lookout) {
+  lookout.put(BlockKind.woodPost, along: -1.0, bottom: 0);
+  lookout.put(BlockKind.woodPost, along: 1.0, bottom: 0);
+  lookout.put(BlockKind.woodPlankLong, along: 0, bottom: 1.6);
+  lookout.put(BlockKind.woodPost, along: -0.8, bottom: 1.8);
+  lookout.put(BlockKind.woodPost, along: 0.8, bottom: 1.8);
+  lookout.put(BlockKind.woodPlankLong, along: 0, bottom: 3.4);
+  lookout.put(BlockKind.woodCube, along: -0.9, bottom: 3.6);
+  lookout.put(BlockKind.woodCube, along: 0.9, bottom: 3.6);
+  lookout.put(BlockKind.stoneBlock, along: -2.0, bottom: 0);
+  lookout.put(BlockKind.stoneCube, along: -2.0, bottom: 0.6);
+  lookout.stand(VillagerKind.knight, along: 0, soles: 3.6);
+  lookout.stand(VillagerKind.farmer, along: 0, soles: 0);
 }

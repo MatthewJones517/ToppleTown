@@ -22,12 +22,12 @@ class StylizedTrajectory implements TrajectoryVisual {
         material: material,
       ) {
     final zero = vm.Matrix4.zero();
-    for (var i = 0; i < _dots; i++) {
+    for (var dot = 0; dot < _dotCount; dot++) {
       _mesh.addInstance(zero);
-      // The colors never change: full strength near the pouch, a little
-      // softer toward the far end, and the end marker solid.
-      _color.a = i == _dots - 1 ? 1.0 : 0.92;
-      _mesh.setInstanceColor(i, _color);
+      // The colors never change: the marching dots a touch see-through,
+      // the end marker solid.
+      _color.a = dot == _endMarkerIndex ? 1.0 : 0.92;
+      _mesh.setInstanceColor(dot, _color);
     }
     node
       ..addComponent(InstancedMeshComponent(_mesh))
@@ -35,15 +35,18 @@ class StylizedTrajectory implements TrajectoryVisual {
       ..visible = false;
   }
 
-  static const int _dots = 40;
+  /// One instance per dot: the marching dots first, the end marker last.
+  static const int _dotCount = 40;
+  static const int _marchingDotCount = _dotCount - 1;
+  static const int _endMarkerIndex = _dotCount - 1;
 
   /// Gap between dots and width of a dot at the pouch end, at the far end,
   /// and of the end marker, all as angles seen from the eye (radians: 0.01
   /// is about 17 pixels of a 900 pixel view through a 30 degree lens).
-  static const double _gap = 0.0165;
-  static const double _nearSize = 0.0088;
-  static const double _farSize = 0.0064;
-  static const double _endSize = 0.0105;
+  static const double _gapRadians = 0.0165;
+  static const double _nearDotRadians = 0.0088;
+  static const double _farDotRadians = 0.0064;
+  static const double _endMarkerRadians = 0.0105;
 
   /// Dots per second that pass any point of the arc.
   static const double _marchRate = 2.2;
@@ -51,20 +54,24 @@ class StylizedTrajectory implements TrajectoryVisual {
   final Node node = Node(name: 'trajectory');
   final InstancedMesh _mesh;
   final List<vm.Vector3> _points = [];
+  int _pointCount = 0;
 
   /// How far along the arc each point is, as the eye sees it (radians).
-  Float32List _seen = Float32List(64);
+  Float32List _pointSeenAlong = Float32List(64);
   final vm.Vector3 _eye = vm.Vector3(0, 5, 12);
-  int _count = 0;
-  double _phase = 0;
-  bool _shown = false;
+
+  /// How far the dots have marched toward the next dot's place, 0 to 1.
+  double _marchPhase = 0;
+  bool _isShown = false;
   final vm.Vector4 _color = vm.Vector4(1, 1, 1, 1);
 
   /// A throwaway node that draws one dot, for compiling the dots' pipeline
   /// ahead of the first aim.
   Node warmUpNode() {
-    final probe = InstancedMesh(geometry: _mesh.geometry, material: _mesh.material)
-      ..addInstance(vm.Matrix4.identity());
+    final probe = InstancedMesh(
+      geometry: _mesh.geometry,
+      material: _mesh.material,
+    )..addInstance(vm.Matrix4.identity());
     return Node(name: 'trajectory_warm')
       ..addComponent(InstancedMeshComponent(probe))
       ..shadowCastingMode = ShadowCastingMode.off;
@@ -76,113 +83,159 @@ class StylizedTrajectory implements TrajectoryVisual {
     while (_points.length < points.length) {
       _points.add(vm.Vector3.zero());
     }
-    if (_seen.length < points.length) _seen = Float32List(points.length);
-    _count = points.length;
-    for (var i = 0; i < _count; i++) {
+    if (_pointSeenAlong.length < points.length) {
+      _pointSeenAlong = Float32List(points.length);
+    }
+    _pointCount = points.length;
+    for (var i = 0; i < _pointCount; i++) {
       _points[i].setFrom(points[i]);
     }
-    _shown = _count >= 2;
-    node.visible = _shown;
-    if (_shown) _write();
+    _isShown = _pointCount >= 2;
+    node.visible = _isShown;
+    if (_isShown) _placeDots();
   }
 
   @override
   void hide() {
-    _shown = false;
+    _isShown = false;
     node.visible = false;
   }
 
   /// Marches the dots; [dt] in real seconds, [eye] where the camera is.
   void update(double dt, vm.Vector3 eye) {
     _eye.setFrom(eye);
-    if (!_shown) return;
-    _phase = (_phase + dt * _marchRate) % 1.0;
-    _write();
+    if (!_isShown) return;
+    _marchPhase = (_marchPhase + dt * _marchRate) % 1.0;
+    _placeDots();
   }
 
-  void _write() {
-    final last = _count - 1;
-    final ex = _eye.x, ey = _eye.y, ez = _eye.z;
-    // Length of the arc as the eye sees it: the turn of the line of sight
-    // from each point to the next, added up.
-    var px = 0.0, py = 0.0, pz = 0.0;
-    var total = 0.0;
-    for (var i = 0; i <= last; i++) {
-      final p = _points[i];
-      var dx = p.x - ex, dy = p.y - ey, dz = p.z - ez;
-      final d = math.sqrt(dx * dx + dy * dy + dz * dz);
-      if (d > 1e-6) {
-        dx /= d;
-        dy /= d;
-        dz /= d;
+  void _placeDots() {
+    final seenLength = _measureArcAsSeen();
+    // The marching dots are one gap apart (closer when the arc is too long
+    // for them all).
+    final gap = math.max(_gapRadians, seenLength / (_marchingDotCount - 1));
+    _mesh.updateInstanceTransforms((transforms) {
+      _placeMarchingDots(transforms, seenLength, gap);
+      _placeEndMarker(transforms[_endMarkerIndex].storage);
+    }, recomputeWinding: false);
+  }
+
+  // Fills [_pointSeenAlong] and returns the length of the arc as the eye
+  // sees it: the turn of the line of sight from each point to the next,
+  // added up.
+  double _measureArcAsSeen() {
+    final eyeX = _eye.x, eyeY = _eye.y, eyeZ = _eye.z;
+    var previousX = 0.0, previousY = 0.0, previousZ = 0.0;
+    var seenLength = 0.0;
+    for (var i = 0; i < _pointCount; i++) {
+      final point = _points[i];
+      // The direction from the eye to the point, one unit long.
+      var directionX = point.x - eyeX;
+      var directionY = point.y - eyeY;
+      var directionZ = point.z - eyeZ;
+      final distance = math.sqrt(
+        directionX * directionX +
+            directionY * directionY +
+            directionZ * directionZ,
+      );
+      if (distance > 1e-6) {
+        directionX /= distance;
+        directionY /= distance;
+        directionZ /= distance;
       }
       if (i > 0) {
-        final cx = dx - px, cy = dy - py, cz = dz - pz;
-        total += math.sqrt(cx * cx + cy * cy + cz * cz);
-      }
-      _seen[i] = total;
-      px = dx;
-      py = dy;
-      pz = dz;
-    }
-    // The last instance is the end marker; the rest march along the arc
-    // one gap apart (closer when the arc is too long for them all).
-    const marching = _dots - 1;
-    final gap = math.max(_gap, total / (marching - 1));
-    _mesh.updateInstanceTransforms((transforms) {
-      var k = 0;
-      for (var i = 0; i < marching; i++) {
-        final m = transforms[i].storage;
-        final s = (i + _phase) * gap;
-        if (s >= total) {
-          m[0] = 0;
-          m[5] = 0;
-          m[10] = 0;
-          continue;
-        }
-        while (k < last - 1 && _seen[k + 1] <= s) {
-          k++;
-        }
-        final span = _seen[k + 1] - _seen[k];
-        final u = span > 1e-9 ? (s - _seen[k]) / span : 0.0;
-        final a = _points[k], b = _points[k + 1];
-        final x = a.x + (b.x - a.x) * u;
-        final y = a.y + (b.y - a.y) * u;
-        final z = a.z + (b.z - a.z) * u;
-        final away = math.sqrt(
-          (x - ex) * (x - ex) + (y - ey) * (y - ey) + (z - ez) * (z - ez),
+        // How far apart two unit directions are is, for a small turn, the
+        // angle between them.
+        final changeX = directionX - previousX;
+        final changeY = directionY - previousY;
+        final changeZ = directionZ - previousZ;
+        seenLength += math.sqrt(
+          changeX * changeX + changeY * changeY + changeZ * changeZ,
         );
-        // Grow in at the pouch and melt into the end marker.
-        final grow = math.min(1.0, s / gap);
-        final land = math.min(1.0, (total - s) / gap);
-        final size =
-            away *
-            (_nearSize + (_farSize - _nearSize) * s / total) *
-            grow *
-            land;
-        m[0] = size;
-        m[5] = size;
-        m[10] = size;
-        m[12] = x;
-        m[13] = y;
-        m[14] = z;
-        m[15] = 1;
       }
-      final end = _points[last];
-      final away = math.sqrt(
-        (end.x - ex) * (end.x - ex) +
-            (end.y - ey) * (end.y - ey) +
-            (end.z - ez) * (end.z - ez),
-      );
-      final m = transforms[marching].storage;
-      final size = away * _endSize;
-      m[0] = size;
-      m[5] = size;
-      m[10] = size;
-      m[12] = end.x;
-      m[13] = end.y;
-      m[14] = end.z;
-      m[15] = 1;
-    }, recomputeWinding: false);
+      _pointSeenAlong[i] = seenLength;
+      previousX = directionX;
+      previousY = directionY;
+      previousZ = directionZ;
+    }
+    return seenLength;
+  }
+
+  void _placeMarchingDots(
+    List<vm.Matrix4> transforms,
+    double seenLength,
+    double gap,
+  ) {
+    final lastPoint = _pointCount - 1;
+    // The stretch of the arc, from one point to the next, the dot is on.
+    var segment = 0;
+    for (var dot = 0; dot < _marchingDotCount; dot++) {
+      final matrix = transforms[dot].storage;
+      final dotSeenAlong = (dot + _marchPhase) * gap;
+      if (dotSeenAlong >= seenLength) {
+        _hideDot(matrix);
+        continue;
+      }
+      while (segment < lastPoint - 1 &&
+          _pointSeenAlong[segment + 1] <= dotSeenAlong) {
+        segment++;
+      }
+      final segmentSpan =
+          _pointSeenAlong[segment + 1] - _pointSeenAlong[segment];
+      final wayAlongSegment = segmentSpan > 1e-9
+          ? (dotSeenAlong - _pointSeenAlong[segment]) / segmentSpan
+          : 0.0;
+      final from = _points[segment], to = _points[segment + 1];
+      final x = from.x + (to.x - from.x) * wayAlongSegment;
+      final y = from.y + (to.y - from.y) * wayAlongSegment;
+      final z = from.z + (to.z - from.z) * wayAlongSegment;
+      // Grow in at the pouch and melt into the end marker.
+      final growIn = math.min(1.0, dotSeenAlong / gap);
+      final meltAway = math.min(1.0, (seenLength - dotSeenAlong) / gap);
+      final seenSize =
+          _nearDotRadians +
+          (_farDotRadians - _nearDotRadians) * dotSeenAlong / seenLength;
+      // A dot farther away must be larger to look the same size.
+      final size = _distanceFromEye(x, y, z) * seenSize * growIn * meltAway;
+      _writeDot(matrix, size, x, y, z);
+    }
+  }
+
+  void _placeEndMarker(Float32List matrix) {
+    final end = _points[_pointCount - 1];
+    final size = _distanceFromEye(end.x, end.y, end.z) * _endMarkerRadians;
+    _writeDot(matrix, size, end.x, end.y, end.z);
+  }
+
+  double _distanceFromEye(double x, double y, double z) => math.sqrt(
+    (x - _eye.x) * (x - _eye.x) +
+        (y - _eye.y) * (y - _eye.y) +
+        (z - _eye.z) * (z - _eye.z),
+  );
+
+  // A dot is a ball scaled to [size] and moved to (x, y, z). In a
+  // transform's storage, entries 0, 5 and 10 are the scale along the three
+  // axes and entries 12 to 14 the position; the rest stay 0 as they began.
+  static void _writeDot(
+    Float32List matrix,
+    double size,
+    double x,
+    double y,
+    double z,
+  ) {
+    matrix[0] = size;
+    matrix[5] = size;
+    matrix[10] = size;
+    matrix[12] = x;
+    matrix[13] = y;
+    matrix[14] = z;
+    matrix[15] = 1;
+  }
+
+  // Scaled to nothing, a dot is not drawn.
+  static void _hideDot(Float32List matrix) {
+    matrix[0] = 0;
+    matrix[5] = 0;
+    matrix[10] = 0;
   }
 }

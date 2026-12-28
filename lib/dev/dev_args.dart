@@ -35,11 +35,14 @@ class DevArgs {
     this.extra = const [],
   });
 
-  /// The arguments of the running app. Set once by main().
+  /// The arguments of the running app. Set once, by runWithDevHarness
+  /// (lib/dev/capture.dart), before the app starts.
   static DevArgs current = const DevArgs();
 
   final String scenario;
   final String? captureDir;
+
+  /// In seconds, earliest first.
   final List<double> captureAt;
   final bool exitAfterCapture;
   final String? logFile;
@@ -51,7 +54,9 @@ class DevArgs {
   /// Arguments this parser did not recognise, in order.
   final List<String> extra;
 
-  bool get wantsCapture => captureDir != null && captureAt.isNotEmpty;
+  /// True when frames are to be written at the --capture-at times, which
+  /// also takes a --capture-dir to write them to.
+  bool get wantsTimedCaptures => captureDir != null && captureAt.isNotEmpty;
 
   static DevArgs parse(List<String> args) {
     var scenario = '';
@@ -64,32 +69,27 @@ class DevArgs {
     var frameStats = false;
     var noPng = false;
     final extra = <String>[];
-    var inCaptureTimes = false;
+    var isReadingCaptureTimes = false;
 
     for (final arg in args) {
       // `flutter run -a --capture-at=1,2.5` splits its value at the commas,
       // so the later times arrive as bare numbers. Take them back.
       final bareNumber = double.tryParse(arg);
-      if (inCaptureTimes && bareNumber != null) {
+      if (isReadingCaptureTimes && bareNumber != null) {
         captureAt.add(bareNumber);
         continue;
       }
-      inCaptureTimes = false;
+      isReadingCaptureTimes = false;
 
-      final eq = arg.indexOf('=');
-      final key = eq < 0 ? arg : arg.substring(0, eq);
-      final value = eq < 0 ? '' : arg.substring(eq + 1);
-      switch (key) {
+      final (name, value) = _splitAtEquals(arg);
+      switch (name) {
         case '--scenario':
           scenario = value;
         case '--capture-dir':
           captureDir = value;
         case '--capture-at':
-          captureAt = [
-            for (final part in value.split(RegExp('[,:]')))
-              ?double.tryParse(part.trim()),
-          ];
-          inCaptureTimes = true;
+          captureAt = _parseCaptureTimes(value);
+          isReadingCaptureTimes = true;
         case '--exit-after-capture':
           exitAfterCapture = true;
         case '--log-file':
@@ -123,5 +123,24 @@ class DevArgs {
       noPng: noPng,
       extra: extra,
     );
+  }
+
+  /// Splits `--name=value` into its two halves. An argument with no `=` is
+  /// all name, with an empty value.
+  static (String name, String value) _splitAtEquals(String arg) {
+    final equalsIndex = arg.indexOf('=');
+    if (equalsIndex < 0) return (arg, '');
+    return (arg.substring(0, equalsIndex), arg.substring(equalsIndex + 1));
+  }
+
+  /// Reads `1.0,2.5` or `1.0:2.5` as a list of seconds, leaving out any part
+  /// that is not a number.
+  static List<double> _parseCaptureTimes(String value) {
+    final seconds = <double>[];
+    for (final part in value.split(RegExp('[,:]'))) {
+      final parsed = double.tryParse(part.trim());
+      if (parsed != null) seconds.add(parsed);
+    }
+    return seconds;
   }
 }

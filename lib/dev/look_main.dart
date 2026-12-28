@@ -49,8 +49,8 @@ class LookView extends StatefulWidget {
 class _LookViewState extends State<LookView> {
   late final LookScene _look = LookScene(widget.args);
   final ValueNotifier<double> _progress = ValueNotifier(0);
-  bool _ready = false;
-  bool _firstTick = true;
+  bool _isReady = false;
+  bool _isFirstTick = true;
   Object? _error;
 
   @override
@@ -60,7 +60,7 @@ class _LookViewState extends State<LookView> {
         .load(onProgress: (value) => _progress.value = value)
         .then(
           (_) {
-            if (mounted) setState(() => _ready = true);
+            if (mounted) setState(() => _isReady = true);
           },
           onError: (Object error, StackTrace stack) {
             debugPrint('[look] load failed: $error\n$stack');
@@ -76,8 +76,8 @@ class _LookViewState extends State<LookView> {
   }
 
   void _onTick(Duration elapsed, double dt) {
-    if (_firstTick) {
-      _firstTick = false;
+    if (_isFirstTick) {
+      _isFirstTick = false;
       CaptureHarness.markSceneReady();
       _look.onFirstFrame();
     }
@@ -94,7 +94,7 @@ class _LookViewState extends State<LookView> {
         ),
       );
     }
-    if (!_ready) {
+    if (!_isReady) {
       return Center(
         child: ValueListenableBuilder<double>(
           valueListenable: _progress,

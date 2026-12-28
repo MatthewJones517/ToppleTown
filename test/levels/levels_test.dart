@@ -15,44 +15,79 @@ import '../support/level_runner.dart';
 import 'level_checks.dart';
 import 'solutions.dart';
 
-/// What each level was asked to be: (blocks at least, blocks at most,
-/// villagers at least, villagers at most).
-const Map<String, (int, int, int, int)> budgets = {
-  'first_fling': (12, 20, 2, 4),
-  'tipsy_towers': (25, 40, 4, 4),
-  'glasshouse': (35, 55, 5, 5),
-  'keep': (60, 90, 6, 7),
+/// What each level was asked to be.
+typedef SizeBudget = ({
+  int minBlocks,
+  int maxBlocks,
+  int minVillagers,
+  int maxVillagers,
+});
+
+const Map<String, SizeBudget> sizeBudgets = {
+  'first_fling': (
+    minBlocks: 12,
+    maxBlocks: 20,
+    minVillagers: 2,
+    maxVillagers: 4,
+  ),
+  'tipsy_towers': (
+    minBlocks: 25,
+    maxBlocks: 40,
+    minVillagers: 4,
+    maxVillagers: 4,
+  ),
+  'glasshouse': (
+    minBlocks: 35,
+    maxBlocks: 55,
+    minVillagers: 5,
+    maxVillagers: 5,
+  ),
+  'keep': (minBlocks: 60, maxBlocks: 90, minVillagers: 6, maxVillagers: 7),
 };
 
-int count(LevelSpec level, BlockMaterial material) =>
-    level.blocks.where((b) => b.kind.material == material).length;
+int countBlocksOf(LevelSpec level, BlockMaterial material) =>
+    level.blocks.where((block) => block.kind.material == material).length;
 
 /// How long the player takes over each rock, in seconds. A level at rest
 /// still creeps by fractions of a millimetre, which is enough to change how
 /// a marginal collapse goes, so what is recorded has to hold at both.
-const List<double> pauses = [0, 6];
+const List<double> pausesInSeconds = [0, 6];
 
-class Game {
-  Game(this.shots, this.result, this.text);
+/// How a pause reads in a test's name.
+String describePace(double pauseSeconds) =>
+    pauseSeconds == 0 ? 'at once' : 'after ${pauseSeconds.round()} s';
+
+/// How one game went, from the first rock to the last one fired.
+class PlayedGame {
+  PlayedGame(this.shots, this.result, this.summary);
+
+  /// The game a [runner] has just played.
+  PlayedGame.of(LevelRunner runner)
+    : this(List.of(runner.shots), runner.sim.result, runner.summary());
+
   final List<ShotReport> shots;
+
+  /// Null when the rocks fired did not finish the level.
   final LevelResult? result;
-  final String text;
+
+  /// The runner's account of the game, to show when an expectation fails.
+  final String summary;
 }
 
-/// Fires [shots] in order, waiting [pause] seconds before each.
-Future<Game> play(
+/// Fires [shots] in order, waiting [pauseSeconds] before each.
+Future<PlayedGame> play(
   LevelSpec level,
   List<SlingAim> shots, {
-  double pause = 0,
+  double pauseSeconds = 0,
 }) async {
   final runner = await LevelRunner.load(level);
   try {
     for (final shot in shots) {
       if (runner.sim.phase != SimPhase.ready) break;
-      if (pause > 0) await runner.advance(pause);
+      if (pauseSeconds > 0) await runner.advance(pauseSeconds);
       await runner.fireAim(shot);
     }
-    return Game(List.of(runner.shots), runner.sim.result, runner.summary());
+    return PlayedGame.of(runner);
   } finally {
     runner.dispose();
   }
@@ -61,26 +96,42 @@ Future<Game> play(
 /// Plays like someone careful and unimaginative: every rock goes straight
 /// at the first villager still standing, at the default elevation when a
 /// pull reaches it there and at the first steeper one that does otherwise.
-Future<Game> playMethodically(LevelSpec level, {double pause = 0}) async {
+Future<PlayedGame> playMethodically(
+  LevelSpec level, {
+  double pauseSeconds = 0,
+}) async {
   final runner = await LevelRunner.load(level);
   try {
     while (runner.sim.phase == SimPhase.ready) {
-      if (pause > 0) await runner.advance(pause);
-      final target = runner.sim.villagers
-          .firstWhere((v) => v.isStanding)
-          .position;
-      SlingAim? aim;
-      for (var pitch = Tuning.defaultPitchDeg; aim == null; pitch += 6) {
-        expect(pitch, lessThanOrEqualTo(Tuning.maxPitchDeg));
-        aim = Sling.aimAt(target, pitchDeg: pitch);
-      }
+      if (pauseSeconds > 0) await runner.advance(pauseSeconds);
+      final firstStanding = runner.sim.villagers.firstWhere(
+        (villager) => villager.isStanding,
+      );
+      final aim = _aimAtLowestReachingPitch(firstStanding.position);
       expect(aim.yawDeg.abs(), lessThan(Tuning.maxYawDeg));
       await runner.fireAim(aim);
     }
-    return Game(List.of(runner.shots), runner.sim.result, runner.summary());
+    return PlayedGame.of(runner);
   } finally {
     runner.dispose();
   }
+}
+
+/// An aim through [target] at the default elevation, or at the first
+/// steeper one (trying every [pitchStepDeg]) from which a pull reaches it.
+/// Fails the test when even the steepest elevation allowed does not.
+SlingAim _aimAtLowestReachingPitch(vm.Vector3 target) {
+  const pitchStepDeg = 6;
+  SlingAim? aim;
+  for (
+    var pitchDeg = Tuning.defaultPitchDeg;
+    aim == null;
+    pitchDeg += pitchStepDeg
+  ) {
+    expect(pitchDeg, lessThanOrEqualTo(Tuning.maxPitchDeg));
+    aim = Sling.aimAt(target, pitchDeg: pitchDeg);
+  }
+  return aim;
 }
 
 void main() {
@@ -88,19 +139,19 @@ void main() {
 
   group('the set', () {
     test('four levels in play order, with their names and taglines', () {
-      expect(levels.map((l) => l.id), [
+      expect(levels.map((level) => level.id), [
         'first_fling',
         'tipsy_towers',
         'glasshouse',
         'keep',
       ]);
-      expect(levels.map((l) => l.name), [
+      expect(levels.map((level) => level.name), [
         'First Fling',
         'Tipsy Towers',
         'The Glasshouse',
         'Keep of the Very Tall King',
       ]);
-      expect(levels.map((l) => l.tagline), [
+      expect(levels.map((level) => level.tagline), [
         'A wobbly welcome.',
         'Two towers, one bad idea.',
         'Whatever you do, throw stones.',
@@ -117,9 +168,9 @@ void main() {
           for (final villager in level.villagers) villager.kind,
       ];
       expect(kinds.toSet(), VillagerKind.values.toSet());
-      expect(kinds.where((k) => k == VillagerKind.king), hasLength(1));
+      expect(kinds.where((kind) => kind == VillagerKind.king), hasLength(1));
       expect(
-        levels.last.villagers.map((v) => v.kind),
+        levels.last.villagers.map((villager) => villager.kind),
         contains(VillagerKind.king),
       );
     });
@@ -159,23 +210,28 @@ void main() {
       final byId = {for (final level in levels) level.id: level};
       // Level 1 is all wood.
       final first = byId['first_fling']!;
-      expect(count(first, BlockMaterial.wood), first.blocks.length);
+      expect(countBlocksOf(first, BlockMaterial.wood), first.blocks.length);
       // Level 2 mixes wood and stone and nothing else.
       final towers = byId['tipsy_towers']!;
-      expect(count(towers, BlockMaterial.wood), greaterThan(8));
-      expect(count(towers, BlockMaterial.stone), greaterThan(8));
-      expect(count(towers, BlockMaterial.glass), 0);
-      expect(count(towers, BlockMaterial.tnt), 0);
+      expect(countBlocksOf(towers, BlockMaterial.wood), greaterThan(8));
+      expect(countBlocksOf(towers, BlockMaterial.stone), greaterThan(8));
+      expect(countBlocksOf(towers, BlockMaterial.glass), 0);
+      expect(countBlocksOf(towers, BlockMaterial.tnt), 0);
       // Level 3 is mostly glass, with one or two crates of TNT.
-      final glass = byId['glasshouse']!;
+      final glasshouse = byId['glasshouse']!;
       expect(
-        count(glass, BlockMaterial.glass),
-        greaterThan(glass.blocks.length ~/ 2),
+        countBlocksOf(glasshouse, BlockMaterial.glass),
+        greaterThan(glasshouse.blocks.length ~/ 2),
       );
-      expect(count(glass, BlockMaterial.tnt), inInclusiveRange(1, 2));
+      expect(
+        countBlocksOf(glasshouse, BlockMaterial.tnt),
+        inInclusiveRange(1, 2),
+      );
       // Level 4 stands on a cliff.
       final keep = byId['keep']!;
-      expect(keep.statics.map((s) => s.kind), [StaticKind.platformCliff]);
+      expect(keep.statics.map((staticSpec) => staticSpec.kind), [
+        StaticKind.platformCliff,
+      ]);
       expect(keep.statics.single.position.y, platformCliffDepth);
     });
   });
@@ -235,16 +291,15 @@ void main() {
   for (final level in levels) {
     group(level.id, () {
       test('has the size the brief asked for', () {
-        final (minBlocks, maxBlocks, minVillagers, maxVillagers) =
-            budgets[level.id]!;
+        final budget = sizeBudgets[level.id]!;
         expect(
           level.blocks.length,
-          inInclusiveRange(minBlocks, maxBlocks),
+          inInclusiveRange(budget.minBlocks, budget.maxBlocks),
           reason: 'blocks',
         );
         expect(
           level.villagers.length,
-          inInclusiveRange(minVillagers, maxVillagers),
+          inInclusiveRange(budget.minVillagers, budget.maxVillagers),
           reason: 'villagers',
         );
         // Whatever the budget, far below what the engine was measured at.
@@ -275,45 +330,48 @@ void main() {
           driftTolerance: 0.01,
           tiltToleranceDegrees: 1,
         );
-        expect(report.stable, isTrue, reason: '$report');
+        expect(report.isStable, isTrue, reason: '$report');
         expect(report.knockouts, isEmpty);
         expect(report.settleInSeconds, lessThan(1.0), reason: '$report');
         expect(runner.sim.villagersRemaining, level.villagers.length);
-        expect(runner.sim.blocks.every((b) => b.alive), isTrue);
+        expect(runner.sim.blocks.every((block) => block.alive), isTrue);
         runner.dispose();
       });
 
-      for (final pause in pauses) {
-        final pace = pause == 0 ? 'at once' : 'after ${pause.round()} s';
+      for (final pauseSeconds in pausesInSeconds) {
+        final pace = describePace(pauseSeconds);
         test('the recorded solution earns three stars, fired $pace', () async {
           final shots = solutions[level.id]!.threeStar;
           // Nothing but turning and pulling: the elevation is the default.
           for (final shot in shots) {
             expect(shot.pitchDeg, Tuning.defaultPitchDeg);
           }
-          final game = await play(level, shots, pause: pause);
-          expect(game.result, isNotNull, reason: game.text);
-          expect(game.result!.cleared, isTrue, reason: game.text);
+          final game = await play(level, shots, pauseSeconds: pauseSeconds);
+          expect(game.result, isNotNull, reason: game.summary);
+          expect(game.result!.cleared, isTrue, reason: game.summary);
           expect(
             game.result!.shotsUsed,
             lessThanOrEqualTo(level.threeStarShots),
           );
-          expect(game.result!.stars, 3, reason: game.text);
+          expect(game.result!.stars, 3, reason: game.summary);
         });
 
         test(
           'aiming at each villager in turn clears it, fired $pace',
           () async {
-            final game = await playMethodically(level, pause: pause);
-            expect(game.result, isNotNull, reason: game.text);
-            expect(game.result!.cleared, isTrue, reason: game.text);
+            final game = await playMethodically(
+              level,
+              pauseSeconds: pauseSeconds,
+            );
+            expect(game.result, isNotNull, reason: game.summary);
+            expect(game.result!.cleared, isTrue, reason: game.summary);
             expect(
               game.shots.length,
               lessThanOrEqualTo(level.villagers.length),
             );
             expect(game.shots.length, lessThanOrEqualTo(level.maxShots));
             // Careful but unimaginative play is not what three stars are for.
-            expect(game.result!.stars, lessThan(3), reason: game.text);
+            expect(game.result!.stars, lessThan(3), reason: game.summary);
           },
         );
       }
@@ -322,7 +380,7 @@ void main() {
         final shots = solutions[level.id]!.threeStar;
         final first = await play(level, shots);
         final second = await play(level, shots);
-        expect(second.text, first.text);
+        expect(second.summary, first.summary);
       });
     });
   }
@@ -342,7 +400,10 @@ void main() {
     final shot = game.shots.single;
     expect(shot.knockouts, hasLength(4));
     // Nobody up there was hit by the rock: they came down with the towers.
-    expect(shot.knockouts.where((k) => k.cause == KoCause.rock), isEmpty);
+    expect(
+      shot.knockouts.where((knockout) => knockout.cause == KnockoutCause.rock),
+      isEmpty,
+    );
     // Both towers went: most of the level's blocks ended somewhere else.
     expect(shot.blocksDisplaced, greaterThan(level.blocks.length * 3 ~/ 4));
   });
@@ -367,26 +428,42 @@ void main() {
       // the seven (1886 tried on a grid) and no clearance in three rocks
       // (24587 sequences tried). The layout is why: a hut and a lookout on
       // the ground, well apart, and everyone else 3.5 m above them.
-      final left = level.villagers.where((v) => v.position.x < -5).toList();
-      final right = level.villagers.where((v) => v.position.x > 5).toList();
-      final rock = level.villagers
-          .where((v) => v.position.x.abs() <= 5)
+      // Whoever stands more than this far left or right of the middle is in
+      // an outwork; everyone else is up on the cliff.
+      const outworkMinX = 5;
+      final leftOutwork = level.villagers
+          .where((villager) => villager.position.x < -outworkMinX)
           .toList();
-      expect(left, isNotEmpty);
-      expect(right, isNotEmpty);
-      expect(rock.length, greaterThanOrEqualTo(4));
-      for (final villager in rock) {
+      final rightOutwork = level.villagers
+          .where((villager) => villager.position.x > outworkMinX)
+          .toList();
+      final onCliff = level.villagers
+          .where((villager) => villager.position.x.abs() <= outworkMinX)
+          .toList();
+      expect(leftOutwork, isNotEmpty);
+      expect(rightOutwork, isNotEmpty);
+      expect(onCliff.length, greaterThanOrEqualTo(4));
+      for (final villager in onCliff) {
         expect(villager.position.y, greaterThan(platformCliffDepth));
       }
-      final cliff = level.statics.single.position;
-      for (final villager in [...left, ...right]) {
-        final dx = villager.position.x - cliff.x;
-        final dz = villager.position.z - cliff.z;
-        expect(dx * dx + dz * dz, greaterThan(5.5 * 5.5));
+      // The cliff is 4 m in radius, so this leaves a clear gap around it.
+      const minDistanceFromCliffCenter = 5.5;
+      final cliffCenter = level.statics.single.position;
+      for (final villager in [...leftOutwork, ...rightOutwork]) {
+        final dx = villager.position.x - cliffCenter.x;
+        final dz = villager.position.z - cliffCenter.z;
+        expect(
+          dx * dx + dz * dz,
+          greaterThan(minDistanceFromCliffCenter * minDistanceFromCliffCenter),
+        );
       }
-      for (final a in left) {
-        for (final b in right) {
-          expect(a.position.distanceTo(b.position), greaterThan(10));
+      const minDistanceBetweenOutworks = 10;
+      for (final leftVillager in leftOutwork) {
+        for (final rightVillager in rightOutwork) {
+          expect(
+            leftVillager.position.distanceTo(rightVillager.position),
+            greaterThan(minDistanceBetweenOutworks),
+          );
         }
       }
       expect(level.threeStarShots, greaterThanOrEqualTo(3));
@@ -394,7 +471,7 @@ void main() {
 
     test('has its king on the highest point', () {
       final king = level.villagers.singleWhere(
-        (v) => v.kind == VillagerKind.king,
+        (villager) => villager.kind == VillagerKind.king,
       );
       for (final other in level.villagers) {
         if (other == king) continue;
@@ -402,15 +479,15 @@ void main() {
       }
     });
 
-    for (final pause in pauses) {
-      final pace = pause == 0 ? 'at once' : 'after ${pause.round()} s';
+    for (final pauseSeconds in pausesInSeconds) {
+      final pace = describePace(pauseSeconds);
       test('falls to the reliable six rocks, fired $pace', () async {
         final shots = solutions[level.id]!.reliable!;
         for (final shot in shots) {
           expect(shot.pitchDeg, Tuning.defaultPitchDeg);
         }
-        final game = await play(level, shots, pause: pause);
-        expect(game.result?.cleared, isTrue, reason: game.text);
+        final game = await play(level, shots, pauseSeconds: pauseSeconds);
+        expect(game.result?.cleared, isTrue, reason: game.summary);
         expect(game.result!.shotsUsed, lessThanOrEqualTo(level.twoStarShots));
         expect(game.result!.stars, greaterThanOrEqualTo(2));
       });
@@ -419,17 +496,17 @@ void main() {
     test('falls to the best four rocks found, king and all', () async {
       final best = solutions[level.id]!.best!;
       final game = await play(level, best);
-      expect(game.result?.cleared, isTrue, reason: game.text);
+      expect(game.result?.cleared, isTrue, reason: game.summary);
       expect(game.result!.shotsUsed, 4);
       expect(game.result!.stars, 3);
       // The king comes down with his tower, not from a direct hit.
-      final king = level.villagers.indexWhere(
-        (v) => v.kind == VillagerKind.king,
+      final kingIndex = level.villagers.indexWhere(
+        (villager) => villager.kind == VillagerKind.king,
       );
-      final fall = game.shots
+      final kingsKnockout = game.shots
           .expand((shot) => shot.knockouts)
-          .firstWhere((k) => k.villager == king);
-      expect(fall.cause, isNot(KoCause.rock));
+          .firstWhere((knockout) => knockout.villagerIndex == kingIndex);
+      expect(kingsKnockout.cause, isNot(KnockoutCause.rock));
     });
   });
 }

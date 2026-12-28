@@ -21,21 +21,26 @@ import 'slingshot_game.dart';
 import 'tuning.dart';
 
 /// One scripted shot: explicit numbers, "aim at villager N", or a pointer
-/// gesture (press somewhere, pull to a power, let go).
+/// gesture (press somewhere, pull to a power, let go). Also used for a
+/// step that only moves the aim point (see [ScenarioShot.nudge]).
 class ScenarioShot {
+  /// A shot with a hand-set heading, elevation and pull.
   const ScenarioShot.aim(this.yawDeg, this.pitchDeg, this.power)
-    : villager = null,
-      gesture = false,
+    : villagerIndex = null,
+      isGesture = false,
       onSling = false,
       pressAt = null,
       slide = 0,
       keys = '',
       seconds = 0,
       wheel = 0;
-  const ScenarioShot.at(int this.villager, this.pitchDeg)
+
+  /// A shot at villager [villagerIndex] with elevation [pitchDeg]; the heading
+  /// and the pull that get there are worked out when the shot is made.
+  const ScenarioShot.at(int this.villagerIndex, this.pitchDeg)
     : yawDeg = 0,
       power = 0,
-      gesture = false,
+      isGesture = false,
       onSling = false,
       pressAt = null,
       slide = 0,
@@ -47,8 +52,8 @@ class ScenarioShot {
   /// [seconds], or turns the mouse wheel [wheel] notches (positive is away
   /// from the player), to move the aim point.
   const ScenarioShot.nudge({this.keys = '', this.seconds = 0, this.wheel = 0})
-    : villager = null,
-      gesture = false,
+    : villagerIndex = null,
+      isGesture = false,
       onSling = false,
       pressAt = null,
       slide = 0,
@@ -56,17 +61,17 @@ class ScenarioShot {
       yawDeg = 0,
       pitchDeg = Tuning.defaultPitchDeg;
 
-  /// A press on villager [villager], on the slingshot ([onSling]) or at
+  /// A press on villager [villagerIndex], on the slingshot ([onSling]) or at
   /// [pressAt] (shares of the view's width and height from its top left),
   /// a pull to [power] with a sideways drag of [slide] view widths, and a
   /// release.
   const ScenarioShot.press({
-    this.villager,
+    this.villagerIndex,
     this.onSling = false,
     this.pressAt,
     required this.power,
     this.slide = 0,
-  }) : gesture = true,
+  }) : isGesture = true,
        yawDeg = 0,
        pitchDeg = Tuning.defaultPitchDeg,
        keys = '',
@@ -75,11 +80,15 @@ class ScenarioShot {
 
   final double yawDeg;
   final double pitchDeg;
+
+  /// How far the sling is drawn, 0 to 1.
   final double power;
-  final int? villager;
+
+  /// Index of the villager to aim at or press on, if any.
+  final int? villagerIndex;
 
   /// True for a pointer gesture, which is always made with pointer events.
-  final bool gesture;
+  final bool isGesture;
   final bool onSling;
   final Offset? pressAt;
   final double slide;
@@ -91,61 +100,88 @@ class ScenarioShot {
 
   bool get isNudge => keys.isNotEmpty || wheel != 0;
 
+  static const double _defaultPower = 0.6;
+  static const double _defaultKeyHoldSeconds = 0.5;
+
+  /// Reads one shot token of a scenario (the text between two colons), or
+  /// returns null when it cannot be read. Its values are separated by
+  /// slashes; the first letter says which kind of step it is.
   static ScenarioShot? parse(String text) {
     final parts = text.split('/');
-    double? number(int i, double fallback) =>
-        i >= parts.length || parts[i] == 'x' || parts[i].isEmpty
-        ? fallback
-        : double.tryParse(parts[i]);
-    if (text.startsWith('k')) {
-      // kKEYS/SECONDS: hold some of w, a, s, d.
-      final keys = parts[0].substring(1);
-      final seconds = number(1, 0.5);
-      if (keys.isEmpty || seconds == null) return null;
-      if (keys.split('').any((key) => !'wasd'.contains(key))) return null;
-      return ScenarioShot.nudge(keys: keys, seconds: seconds);
+    if (text.startsWith('k')) return _parseKeyNudge(parts);
+    if (text.startsWith('w')) return _parseWheelNudge(parts);
+    if (text.startsWith('p')) return _parsePress(parts);
+    if (text.startsWith('@')) return _parseShotAtVillager(parts);
+    return _parseShotByNumbers(parts);
+  }
+
+  /// The number in [parts] at [index]: [fallback] when it is left out,
+  /// empty or "x", and null when it is not a number.
+  static double? _numberAt(List<String> parts, int index, double fallback) =>
+      index >= parts.length || parts[index] == 'x' || parts[index].isEmpty
+      ? fallback
+      : double.tryParse(parts[index]);
+
+  /// kKEYS/SECONDS: hold some of w, a, s, d.
+  static ScenarioShot? _parseKeyNudge(List<String> parts) {
+    final keys = parts[0].substring(1);
+    final seconds = _numberAt(parts, 1, _defaultKeyHoldSeconds);
+    if (keys.isEmpty || seconds == null) return null;
+    if (keys.split('').any((key) => !'wasd'.contains(key))) return null;
+    return ScenarioShot.nudge(keys: keys, seconds: seconds);
+  }
+
+  /// wNOTCHES: turn the wheel.
+  static ScenarioShot? _parseWheelNudge(List<String> parts) {
+    final notches = double.tryParse(parts[0].substring(1));
+    if (notches == null || notches == 0) return null;
+    return ScenarioShot.nudge(wheel: notches);
+  }
+
+  /// p@N/POWER[/SLIDE], p@sling/POWER[/SLIDE] or pXxY/POWER[/SLIDE].
+  static ScenarioShot? _parsePress(List<String> parts) {
+    final where = parts[0].substring(1);
+    final power = _numberAt(parts, 1, _defaultPower);
+    final slide = _numberAt(parts, 2, 0);
+    if (power == null || slide == null) return null;
+    if (where == '@sling') {
+      return ScenarioShot.press(onSling: true, power: power, slide: slide);
     }
-    if (text.startsWith('w')) {
-      // wNOTCHES: turn the wheel.
-      final notches = double.tryParse(parts[0].substring(1));
-      if (notches == null || notches == 0) return null;
-      return ScenarioShot.nudge(wheel: notches);
-    }
-    if (text.startsWith('p')) {
-      // p@N/POWER[/SLIDE], p@sling/POWER[/SLIDE] or pXxY/POWER[/SLIDE].
-      final where = parts[0].substring(1);
-      final power = number(1, 0.6);
-      final slide = number(2, 0);
-      if (power == null || slide == null) return null;
-      if (where == '@sling') {
-        return ScenarioShot.press(onSling: true, power: power, slide: slide);
-      }
-      if (where.startsWith('@')) {
-        final index = int.tryParse(where.substring(1));
-        if (index == null) return null;
-        return ScenarioShot.press(villager: index, power: power, slide: slide);
-      }
-      final xy = where.split('x');
-      if (xy.length != 2) return null;
-      final x = double.tryParse(xy[0]);
-      final y = double.tryParse(xy[1]);
-      if (x == null || y == null) return null;
+    if (where.startsWith('@')) {
+      final index = int.tryParse(where.substring(1));
+      if (index == null) return null;
       return ScenarioShot.press(
-        pressAt: Offset(x, y),
+        villagerIndex: index,
         power: power,
         slide: slide,
       );
     }
-    if (text.startsWith('@')) {
-      final index = int.tryParse(parts[0].substring(1));
-      final pitch = number(1, Tuning.defaultPitchDeg);
-      if (index == null || pitch == null) return null;
-      return ScenarioShot.at(index, pitch);
-    }
+    final xAndY = where.split('x');
+    if (xAndY.length != 2) return null;
+    final x = double.tryParse(xAndY[0]);
+    final y = double.tryParse(xAndY[1]);
+    if (x == null || y == null) return null;
+    return ScenarioShot.press(
+      pressAt: Offset(x, y),
+      power: power,
+      slide: slide,
+    );
+  }
+
+  /// @N[/PITCH]: aim at villager N.
+  static ScenarioShot? _parseShotAtVillager(List<String> parts) {
+    final index = int.tryParse(parts[0].substring(1));
+    final pitch = _numberAt(parts, 1, Tuning.defaultPitchDeg);
+    if (index == null || pitch == null) return null;
+    return ScenarioShot.at(index, pitch);
+  }
+
+  /// YAW/PITCH/POWER, where an "x" stands for the usual value.
+  static ScenarioShot? _parseShotByNumbers(List<String> parts) {
     if (parts.length < 3) return null;
-    final yaw = number(0, 0);
-    final pitch = number(1, Tuning.defaultPitchDeg);
-    final power = number(2, 0.6);
+    final yaw = _numberAt(parts, 0, 0);
+    final pitch = _numberAt(parts, 1, Tuning.defaultPitchDeg);
+    final power = _numberAt(parts, 2, _defaultPower);
     if (yaw == null || pitch == null || power == null) return null;
     return ScenarioShot.aim(yaw, pitch, power);
   }
@@ -178,7 +214,8 @@ class Scenario {
   final double pullSeconds;
   final double holdSeconds;
 
-  /// What to do when the shots are spent: '' (nothing), 'menu', 'restart'.
+  /// What to do when the shots are spent: '' (nothing), 'menu', 'restart'
+  /// or 'next' (start the level after this one).
   final String then;
 
   /// Make "aim at villager N" shots with synthetic pointer events (a press
@@ -208,36 +245,54 @@ class Scenario {
 
   bool get startsLevel => level != null;
 
+  /// Reads a scenario from the text of the --scenario argument: a name,
+  /// then (for most names) a level, shots and options, separated by colons.
   static Scenario parse(String text) {
-    final tokens = text.split(':').where((t) => t.isNotEmpty).toList();
+    final tokens = text.split(':').where((token) => token.isNotEmpty).toList();
     if (tokens.isEmpty || tokens.first == 'menu') {
       return const Scenario(name: 'menu');
     }
-    var name = tokens.first;
-    String? level;
-    var rest = tokens.sublist(1);
-    switch (name) {
+    final rest = tokens.sublist(1);
+    switch (tokens.first) {
       case 'demo':
-        name = 'play';
-        level = '0';
-        rest = ['0/14/0.6', '11/14/0.6', '-12/14/0.55', ...rest];
+        // Short for three set shots at the first level.
+        return _parseShotsAndOptions(
+          name: 'play',
+          level: '0',
+          tokens: ['0/14/0.6', '11/14/0.6', '-12/14/0.55', ...rest],
+        );
       case 'stress':
-        name = 'play';
-        level = 'stress';
-        if (rest.every((t) => t.contains('='))) {
-          rest = ['0/12/0.9', '-8/16/0.8', ...rest];
-        }
+        // Short for playing the stress level, with two set shots unless
+        // the scenario brings its own.
+        final hasOnlyOptions = rest.every((token) => token.contains('='));
+        return _parseShotsAndOptions(
+          name: 'play',
+          level: 'stress',
+          tokens: hasOnlyOptions ? ['0/12/0.9', '-8/16/0.8', ...rest] : rest,
+        );
       case 'level':
       case 'play':
-        level = rest.isEmpty ? '0' : rest.first;
-        rest = rest.isEmpty ? rest : rest.sublist(1);
+        return _parseShotsAndOptions(
+          name: tokens.first,
+          level: rest.isEmpty ? '0' : rest.first,
+          tokens: rest.isEmpty ? rest : rest.sublist(1),
+        );
       default:
         debugPrint('[scenario] unknown scenario "$text"; staying on the menu');
         return const Scenario(name: 'menu');
     }
+  }
+
+  /// Builds the scenario [name] on [level] from [tokens]: each is either an
+  /// option (KEY=VALUE) or a shot. Only 'play' makes its shots.
+  static Scenario _parseShotsAndOptions({
+    required String name,
+    required String level,
+    required List<String> tokens,
+  }) {
     final shots = <ScenarioShot>[];
-    var pull = 0.9;
-    var hold = 0.4;
+    var pullSeconds = 0.9;
+    var holdSeconds = 0.4;
     var then = '';
     var usePointer = false;
     var pauseAt = 0.0;
@@ -245,16 +300,17 @@ class Scenario {
     var sweepDeg = 0.0;
     var afterSeconds = 0.0;
     var lingerSeconds = 0.0;
-    for (final token in rest) {
-      final eq = token.indexOf('=');
-      if (eq > 0) {
-        final key = token.substring(0, eq);
-        final value = token.substring(eq + 1);
+    for (final token in tokens) {
+      final equalsIndex = token.indexOf('=');
+      final isOption = equalsIndex > 0;
+      if (isOption) {
+        final key = token.substring(0, equalsIndex);
+        final value = token.substring(equalsIndex + 1);
         switch (key) {
           case 'pull':
-            pull = double.tryParse(value) ?? pull;
+            pullSeconds = double.tryParse(value) ?? pullSeconds;
           case 'hold':
-            hold = double.tryParse(value) ?? hold;
+            holdSeconds = double.tryParse(value) ?? holdSeconds;
           case 'then':
             then = value;
           case 'pause':
@@ -285,8 +341,8 @@ class Scenario {
       name: name,
       level: level,
       shots: shots,
-      pullSeconds: pull,
-      holdSeconds: hold,
+      pullSeconds: pullSeconds,
+      holdSeconds: holdSeconds,
       then: then,
       usePointer: usePointer,
       pauseAt: pauseAt,
@@ -325,17 +381,41 @@ class Scenario {
   }
 }
 
+/// Where the runner is in its script. One shot goes from [waitAim] to
+/// [resting]; then the next shot starts, or the scenario winds down
+/// through [after] and [lingering] to [done].
 enum _Step {
+  /// The game is still loading, or the menu is being shown for a while.
   waitLoad,
+
+  /// Waiting for the game to hand over the slingshot.
   waitAim,
+
+  /// Aiming, but giving the camera a moment to arrive before acting.
   steady,
+
+  /// Moving the aim point with held keys or the wheel.
   nudging,
+
+  /// Drawing the sling.
   pulling,
+
+  /// Holding the drawn sling before letting go.
   holding,
+
+  /// The rock is in the air, or the level is still settling after it.
   flying,
+
+  /// A short rest once a shot or a nudge is over.
   resting,
+
+  /// The shots are spent: waiting to do the scenario's "then" step.
   after,
+
+  /// The "then" step is done: waiting for the scenario to end.
   lingering,
+
+  /// Nothing left to do.
   done,
 }
 
@@ -352,27 +432,65 @@ class ScenarioRunner {
   /// Called once when the scenario has nothing left to do.
   final VoidCallback? onDone;
 
+  // Seconds into the [_Step.steady] step at which things happen.
+  static const double _hoverAtSeconds = 0.3;
+  static const double _aimCaptureAtSeconds = 0.5;
+  static const double _steadySeconds = 0.7;
+
+  /// How long the aim point is watched after the wheel was turned.
+  static const double _wheelNudgeSeconds = 0.6;
+
+  /// How long before the release a sweeping aim is back on the shot, so
+  /// the game's smoothing settles.
+  static const double _sweepSettleSeconds = 0.6;
+
+  /// Seconds into the flight at which it is captured.
+  static const double _flightCaptureAtSeconds = 0.3;
+
+  // Seconds after the rock first hit at which the two captures are taken.
+  static const double _impactCaptureDelaySeconds = 0.1;
+  static const double _collapseCaptureDelaySeconds = 0.8;
+
+  // How long to rest after a shot, and after the one that ended the level.
+  static const double _restSeconds = 0.5;
+  static const double _restAfterResultSeconds = 1.6;
+
+  /// The pull used when no pull reaches the villager at the pitch asked
+  /// for.
+  static const double _fallbackPower = 0.7;
+
+  /// The scripted mouse: its device id, also used as its pointer id.
+  static const int _mouseId = 71;
+
+  /// What the mouse reports for one notch of its wheel.
+  static const int _scrollDeltaPerNotch = 100;
+
   _Step _step = _Step.waitLoad;
-  double _clock = 0;
-  double _stepTime = 0;
-  int _shot = 0;
+  double _scenarioSeconds = 0;
+  double _stepSeconds = 0;
+  int _shotIndex = 0;
   SlingAim _aim = const SlingAim(power: 0);
 
   // The pointer gesture in progress: whether this shot is one, where it
   // pressed, how far it pulls and slides.
-  bool _byPointer = false;
-  Offset _press = Offset.zero;
-  double _pullTo = 0;
-  double _slideTo = 0;
-  bool _hovered = false;
-  bool _mouseAdded = false;
+  bool _isPointerShot = false;
+  Offset _pressPosition = Offset.zero;
+  double _targetPull = 0;
+  double _targetSlidePixels = 0;
+  bool _hasHovered = false;
+  bool _isMouseAdded = false;
 
   /// The villager this gesture pressed on, or -1.
-  int _pressed = -1;
-  bool _sawHit = false;
-  double _hitAt = 0;
-  final Set<String> _captured = {};
-  bool _pausedOnce = false;
+  int _pressedVillagerIndex = -1;
+  bool _hasSeenHit = false;
+
+  /// The step time at which the rock was first seen to have hit.
+  double _hitAtStepSeconds = 0;
+  final Set<String> _capturedLabels = {};
+  bool _hasPaused = false;
+
+  /// The shot's number as people count, for logs and capture names.
+  int get _shotNumber => _shotIndex + 1;
 
   void attach() {
     if (!scenario.startsLevel) return;
@@ -381,41 +499,58 @@ class ScenarioRunner {
       if (scenario.menuSeconds > 0) {
         Timer(
           Duration(milliseconds: (scenario.menuSeconds * 1000).round()),
-          _start,
+          _startLevel,
         );
       } else {
-        _start();
+        _startLevel();
       }
     }, onError: (Object _) {});
   }
 
-  void _start() {
+  void _startLevel() {
     game.startLevel(scenario.levelIndex(game.levelSpecs));
     if (scenario.shots.isNotEmpty) {
-      _go(_Step.waitAim);
+      _goTo(_Step.waitAim);
     } else if (scenario.lingerSeconds > 0) {
-      _finish();
+      _finishShots();
     } else {
       // With no shots the level is simply left to a human.
-      _go(_Step.done);
+      _goTo(_Step.done);
     }
   }
 
-  void _log(String message) =>
-      debugPrint('[scenario] t=${_clock.toStringAsFixed(2)} $message');
+  void _log(String message) => debugPrint(
+    '[scenario] t=${_scenarioSeconds.toStringAsFixed(2)} $message',
+  );
 
-  void _go(_Step step) {
+  void _goTo(_Step step) {
     _step = step;
-    _stepTime = 0;
+    _stepSeconds = 0;
   }
 
-  void _snap(String name) {
-    final label = 'shot${_shot + 1}_$name';
-    if (_captured.add(label)) capture?.call(label);
+  /// Saves the frame as this shot's capture [name], the first time only.
+  void _captureOnce(String name) {
+    final label = 'shot${_shotNumber}_$name';
+    if (_capturedLabels.add(label)) capture?.call(label);
   }
 
-  SlingAim _resolve(ScenarioShot shot) {
-    final index = shot.villager;
+  bool _isStandingVillager(int index) {
+    final villagers = game.sim.villagers;
+    return index >= 0 &&
+        index < villagers.length &&
+        villagers[index].isStanding;
+  }
+
+  /// What a shot at villager [index] aims for: the villager while it
+  /// stands, otherwise the level's focus.
+  vm.Vector3 _targetForVillager(int index) => _isStandingVillager(index)
+      ? game.sim.villagers[index].position
+      : game.levelSpecs[game.levelIndex].focus;
+
+  /// The heading, elevation and pull to make [shot] with by calling the
+  /// game directly.
+  SlingAim _resolveAim(ScenarioShot shot) {
+    final index = shot.villagerIndex;
     if (index == null) {
       return SlingAim(
         yawDeg: shot.yawDeg,
@@ -423,13 +558,8 @@ class ScenarioRunner {
         power: shot.power,
       );
     }
-    final villagers = game.sim.villagers;
-    final vm.Vector3 target =
-        index >= 0 && index < villagers.length && villagers[index].isStanding
-        ? villagers[index].position
-        : game.levelSpecs[game.levelIndex].focus;
     final solved = Sling.aimAt(
-      target,
+      _targetForVillager(index),
       pitchDeg: shot.pitchDeg,
       rest: game.slingRest,
     );
@@ -437,262 +567,353 @@ class ScenarioRunner {
       _log(
         'no pull reaches villager $index at pitch ${shot.pitchDeg}; using 0.7',
       );
-      return SlingAim(pitchDeg: shot.pitchDeg, power: 0.7);
+      return SlingAim(pitchDeg: shot.pitchDeg, power: _fallbackPower);
     }
     return solved;
   }
 
   void _onFrame(double dt) {
-    _clock += dt;
-    _stepTime += dt;
-    if (scenario.pauseAt > 0 && !_pausedOnce && _clock >= scenario.pauseAt) {
-      _pausedOnce = true;
-      _log('pausing for ${Scenario.pauseSeconds} s');
-      game.setPaused(true);
-      Timer(Duration(milliseconds: (Scenario.pauseSeconds * 1000).round()), () {
-        game.setPaused(false);
-        _log('resumed');
-      });
-    }
+    _scenarioSeconds += dt;
+    _stepSeconds += dt;
+    _pauseOnceWhenDue();
     final phase = game.phase;
     switch (_step) {
       case _Step.waitLoad:
       case _Step.done:
         break;
       case _Step.waitAim:
-        if (phase == GamePhase.won || phase == GamePhase.lost) {
-          _finish();
-        } else if (phase == GamePhase.aiming) {
-          _go(_Step.steady);
-        }
+        _waitForAiming(phase);
       case _Step.steady:
-        // Let the camera arrive before drawing. A gesture first hovers
-        // over the spot it is about to press, as a mouse would.
-        final shot = scenario.shots[_shot];
-        _byPointer =
-            shot.gesture || (scenario.usePointer && shot.villager != null);
-        if (_byPointer && !_hovered && _stepTime >= 0.3) {
-          _hovered = true;
-          _plan(shot);
-          _pointer(_press, hover: true);
-        }
-        if (_stepTime >= 0.5) _snap('0_aim');
-        if (_stepTime < 0.7) break;
-        _hovered = false;
-        if (shot.isNudge) {
-          _beginNudge(shot);
-          _go(_Step.nudging);
-        } else if (_byPointer) {
-          _plan(shot);
-          _pointer(_press, down: true);
-          final p = game.aimPoint;
-          _log(
-            'shot ${_shot + 1}: pressed at '
-            '${_press.dx.toStringAsFixed(0)}, ${_press.dy.toStringAsFixed(0)}, '
-            'aim point ${p.x.toStringAsFixed(2)}, ${p.y.toStringAsFixed(2)}, '
-            '${p.z.toStringAsFixed(2)}, pulling to '
-            '${_pullTo.toStringAsFixed(2)}',
-          );
-          _go(_Step.pulling);
-        } else {
-          _aim = _resolve(shot);
-          if (game.beginPull()) {
-            _log('shot ${_shot + 1}: pulling to $_aim');
-            _go(_Step.pulling);
-          }
-        }
+        _steadyThenBegin();
       case _Step.nudging:
-        // How evenly the aim point moves, frame by frame.
-        final shot = scenario.shots[_shot];
-        final p = game.aimPoint;
-        final step = math.sqrt(
-          math.pow(p.x - _nudgeLast.x, 2) + math.pow(p.y - _nudgeLast.y, 2),
-        );
-        _nudgeLast.setFrom(p);
-        if (dt > 0 && _stepTime > dt) {
-          _nudgeFrames++;
-          if (step > 1e-6) _nudgeMoved++;
-          final speed = step / dt;
-          if (speed > _nudgeFastest) _nudgeFastest = speed;
-          if (speed < _nudgeSlowest) _nudgeSlowest = speed;
-        }
-        if (_stepTime >= (shot.keys.isEmpty ? 0.6 : shot.seconds)) {
-          _keys(shot.keys, down: false);
-          _log(
-            'step ${_shot + 1}: aim point moved from '
-            '${_nudgeFrom.x.toStringAsFixed(2)}, '
-            '${_nudgeFrom.y.toStringAsFixed(2)} to '
-            '${p.x.toStringAsFixed(2)}, ${p.y.toStringAsFixed(2)}; it moved '
-            'in $_nudgeMoved of $_nudgeFrames frames, at '
-            '${_nudgeSlowest.toStringAsFixed(2)} to '
-            '${_nudgeFastest.toStringAsFixed(2)} m/s',
-          );
-          _go(_Step.resting);
-        }
+        _measureNudge(dt);
       case _Step.pulling:
-        final u = (_stepTime / scenario.pullSeconds).clamp(0.0, 1.0);
-        final eased = u * u * (3 - 2 * u);
-        if (_byPointer) {
-          _pointer(_dragged(eased));
-        } else {
-          game.setAim(
-            yawDeg: _aim.yawDeg * eased,
-            pitchDeg: _aim.pitchDeg,
-            power: _aim.power * eased,
-          );
-        }
-        if (u >= 1) _go(_Step.holding);
-      case _Step.after:
-        if (_stepTime < scenario.afterSeconds) break;
-        switch (scenario.then) {
-          case 'menu':
-            game.showMenu();
-          case 'restart':
-            game.restartLevel();
-          case 'next':
-            game.startLevel(game.levelIndex + 1);
-        }
-        _go(_Step.lingering);
-      case _Step.lingering:
-        if (_stepTime < scenario.lingerSeconds) break;
-        _go(_Step.done);
-        _log('scenario over');
-        onDone?.call();
+        _drawSling();
       case _Step.holding:
-        if (scenario.sweepDeg > 0 && !scenario.usePointer) {
-          // Back on the shot for the last 0.6 s, so the smoothing settles.
-          final swinging = _stepTime < scenario.holdSeconds - 0.6;
-          final a = swinging ? _stepTime * 2 * math.pi : 0.0;
-          game.setAim(
-            yawDeg: _aim.yawDeg + scenario.sweepDeg * math.sin(a * 0.7),
-            pitchDeg:
-                _aim.pitchDeg + scenario.sweepDeg * 0.5 * math.sin(a * 0.45),
-            power: _aim.power * (swinging ? 0.85 + 0.15 * math.cos(a) : 1),
-          );
-        }
-        if (_stepTime >= scenario.holdSeconds * 0.6) _snap('1_pull');
-        if (_stepTime >= scenario.holdSeconds) {
-          final shown = game.aim;
-          final reach = game.aimReach.name;
-          final bool fired;
-          if (_byPointer) {
-            _pointer(_dragged(1), up: true);
-            fired = game.phase == GamePhase.flying;
-            final p = game.aimPoint;
-            _log(
-              'shot ${_shot + 1}: released $shown ($reach) at aim point '
-              '${p.x.toStringAsFixed(2)}, ${p.y.toStringAsFixed(2)}, '
-              '${p.z.toStringAsFixed(2)}, fired $fired',
-            );
-          } else {
-            fired = game.releasePull();
-            _log('shot ${_shot + 1}: released $shown, fired $fired');
-          }
-          _sawHit = false;
-          _go(fired ? _Step.flying : _Step.resting);
-        }
+        _holdThenRelease();
       case _Step.flying:
-        final rock = game.sim.rock;
-        if (!_sawHit) {
-          if (_stepTime >= 0.3) _snap('2_flight');
-          if (rock != null && _byPointer) _trackMiss(rock.position);
-          if (rock == null || rock.hasHit || phase != GamePhase.flying) {
-            _sawHit = true;
-            _hitAt = _stepTime;
-            _log(
-              _byPointer
-                  ? 'shot ${_shot + 1}: impact; the rock passed '
-                        '${_miss.toStringAsFixed(2)} m from the aim point'
-                  : 'shot ${_shot + 1}: impact',
-            );
-          }
-        } else {
-          if (_stepTime - _hitAt >= 0.1) _snap('3_impact');
-          if (_stepTime - _hitAt >= 0.8) _snap('4_collapse');
-        }
-        if (phase != GamePhase.flying && phase != GamePhase.settling) {
-          _go(_Step.resting);
-        }
+        _watchFlight(phase);
       case _Step.resting:
-        final over = phase == GamePhase.won || phase == GamePhase.lost;
-        if (_stepTime < (over ? 1.6 : 0.5)) break;
-        _snap(over ? '5_result' : '5_rest');
-        final villagers = game.sim.villagers;
-        final outcome =
-            !_byPointer || _pressed < 0 || _pressed >= villagers.length
-            ? ''
-            : villagers[_pressed].isStanding
-            ? ', the villager that was pressed ($_pressed) still stands'
-            : ', the villager that was pressed ($_pressed) is down';
-        _log(
-          'shot ${_shot + 1} done: ${phase.name}, score ${game.hud.value.score}, '
-          '${game.hud.value.villagersRemaining} villagers left$outcome',
-        );
-        _shot++;
-        if (over || _shot >= scenario.shots.length) {
-          _finish();
-        } else {
-          _go(_Step.waitAim);
-        }
+        _restThenMoveOn(phase);
+      case _Step.after:
+        _waitThenDoThenStep();
+      case _Step.lingering:
+        _lingerThenEnd();
     }
   }
 
-  final vm.Vector3 _nudgeFrom = vm.Vector3.zero();
-  final vm.Vector3 _nudgeLast = vm.Vector3.zero();
-  int _nudgeFrames = 0;
-  int _nudgeMoved = 0;
-  double _nudgeFastest = 0;
-  double _nudgeSlowest = double.infinity;
+  void _pauseOnceWhenDue() {
+    final isDue =
+        scenario.pauseAt > 0 &&
+        !_hasPaused &&
+        _scenarioSeconds >= scenario.pauseAt;
+    if (!isDue) return;
+    _hasPaused = true;
+    _log('pausing for ${Scenario.pauseSeconds} s');
+    game.setPaused(true);
+    Timer(Duration(milliseconds: (Scenario.pauseSeconds * 1000).round()), () {
+      game.setPaused(false);
+      _log('resumed');
+    });
+  }
+
+  void _waitForAiming(GamePhase phase) {
+    if (phase == GamePhase.won || phase == GamePhase.lost) {
+      _finishShots();
+    } else if (phase == GamePhase.aiming) {
+      _goTo(_Step.steady);
+    }
+  }
+
+  /// Lets the camera arrive before drawing, then begins the shot. A gesture
+  /// first hovers over the spot it is about to press, as a mouse would.
+  void _steadyThenBegin() {
+    final shot = scenario.shots[_shotIndex];
+    _isPointerShot =
+        shot.isGesture || (scenario.usePointer && shot.villagerIndex != null);
+    if (_isPointerShot && !_hasHovered && _stepSeconds >= _hoverAtSeconds) {
+      _hasHovered = true;
+      _planGesture(shot);
+      _sendPointer(_pressPosition, hover: true);
+    }
+    if (_stepSeconds >= _aimCaptureAtSeconds) _captureOnce('0_aim');
+    if (_stepSeconds < _steadySeconds) return;
+    _hasHovered = false;
+    if (shot.isNudge) {
+      _beginNudge(shot);
+      _goTo(_Step.nudging);
+    } else if (_isPointerShot) {
+      _beginPullWithPointer(shot);
+    } else {
+      _beginPullDirectly(shot);
+    }
+  }
+
+  void _beginPullWithPointer(ScenarioShot shot) {
+    _planGesture(shot);
+    _sendPointer(_pressPosition, down: true);
+    final aimPoint = game.aimPoint;
+    _log(
+      'shot $_shotNumber: pressed at '
+      '${_pressPosition.dx.toStringAsFixed(0)}, '
+      '${_pressPosition.dy.toStringAsFixed(0)}, '
+      'aim point ${aimPoint.x.toStringAsFixed(2)}, '
+      '${aimPoint.y.toStringAsFixed(2)}, '
+      '${aimPoint.z.toStringAsFixed(2)}, pulling to '
+      '${_targetPull.toStringAsFixed(2)}',
+    );
+    _goTo(_Step.pulling);
+  }
+
+  void _beginPullDirectly(ScenarioShot shot) {
+    _aim = _resolveAim(shot);
+    if (game.beginPull()) {
+      _log('shot $_shotNumber: pulling to $_aim');
+      _goTo(_Step.pulling);
+    }
+  }
+
+  /// Watches how evenly the aim point moves, frame by frame, until the
+  /// nudge is over.
+  void _measureNudge(double dt) {
+    final shot = scenario.shots[_shotIndex];
+    final aimPoint = game.aimPoint;
+    final movedMeters = math.sqrt(
+      math.pow(aimPoint.x - _nudgePrevious.x, 2) +
+          math.pow(aimPoint.y - _nudgePrevious.y, 2),
+    );
+    _nudgePrevious.setFrom(aimPoint);
+    if (dt > 0 && _stepSeconds > dt) {
+      _nudgeFrameCount++;
+      if (movedMeters > 1e-6) _nudgeMovedFrameCount++;
+      final speed = movedMeters / dt;
+      if (speed > _nudgeFastestSpeed) _nudgeFastestSpeed = speed;
+      if (speed < _nudgeSlowestSpeed) _nudgeSlowestSpeed = speed;
+    }
+    final nudgeSeconds = shot.keys.isEmpty ? _wheelNudgeSeconds : shot.seconds;
+    if (_stepSeconds >= nudgeSeconds) {
+      _sendKeys(shot.keys, down: false);
+      _log(
+        'step $_shotNumber: aim point moved from '
+        '${_nudgeStart.x.toStringAsFixed(2)}, '
+        '${_nudgeStart.y.toStringAsFixed(2)} to '
+        '${aimPoint.x.toStringAsFixed(2)}, '
+        '${aimPoint.y.toStringAsFixed(2)}; it moved '
+        'in $_nudgeMovedFrameCount of $_nudgeFrameCount frames, at '
+        '${_nudgeSlowestSpeed.toStringAsFixed(2)} to '
+        '${_nudgeFastestSpeed.toStringAsFixed(2)} m/s',
+      );
+      _goTo(_Step.resting);
+    }
+  }
+
+  /// Draws the sling a little further each frame, starting and ending
+  /// gently.
+  void _drawSling() {
+    final progress = (_stepSeconds / scenario.pullSeconds).clamp(0.0, 1.0);
+    final eased = progress * progress * (3 - 2 * progress);
+    if (_isPointerShot) {
+      _sendPointer(_pointerPositionAt(eased));
+    } else {
+      game.setAim(
+        yawDeg: _aim.yawDeg * eased,
+        pitchDeg: _aim.pitchDeg,
+        power: _aim.power * eased,
+      );
+    }
+    if (progress >= 1) _goTo(_Step.holding);
+  }
+
+  void _holdThenRelease() {
+    if (scenario.sweepDeg > 0 && !scenario.usePointer) _sweepAim();
+    if (_stepSeconds >= scenario.holdSeconds * 0.6) _captureOnce('1_pull');
+    if (_stepSeconds >= scenario.holdSeconds) _release();
+  }
+
+  /// Swings the held aim around the shot (see [Scenario.sweepDeg]).
+  void _sweepAim() {
+    final isSwinging =
+        _stepSeconds < scenario.holdSeconds - _sweepSettleSeconds;
+    final sweepAngle = isSwinging ? _stepSeconds * 2 * math.pi : 0.0;
+    game.setAim(
+      yawDeg: _aim.yawDeg + scenario.sweepDeg * math.sin(sweepAngle * 0.7),
+      pitchDeg:
+          _aim.pitchDeg + scenario.sweepDeg * 0.5 * math.sin(sweepAngle * 0.45),
+      power: _aim.power * (isSwinging ? 0.85 + 0.15 * math.cos(sweepAngle) : 1),
+    );
+  }
+
+  void _release() {
+    final shown = game.aim;
+    final reach = game.aimReach.name;
+    final bool fired;
+    if (_isPointerShot) {
+      _sendPointer(_pointerPositionAt(1), up: true);
+      fired = game.phase == GamePhase.flying;
+      final aimPoint = game.aimPoint;
+      _log(
+        'shot $_shotNumber: released $shown ($reach) at aim point '
+        '${aimPoint.x.toStringAsFixed(2)}, '
+        '${aimPoint.y.toStringAsFixed(2)}, '
+        '${aimPoint.z.toStringAsFixed(2)}, fired $fired',
+      );
+    } else {
+      fired = game.releasePull();
+      _log('shot $_shotNumber: released $shown, fired $fired');
+    }
+    _hasSeenHit = false;
+    _goTo(fired ? _Step.flying : _Step.resting);
+  }
+
+  /// Follows the rock: captures the flight, the impact and the collapse,
+  /// and moves on when the game has finished with the shot.
+  void _watchFlight(GamePhase phase) {
+    final rock = game.sim.rock;
+    if (!_hasSeenHit) {
+      if (_stepSeconds >= _flightCaptureAtSeconds) _captureOnce('2_flight');
+      if (rock != null && _isPointerShot) _trackMiss(rock.position);
+      if (rock == null || rock.hasHit || phase != GamePhase.flying) {
+        _hasSeenHit = true;
+        _hitAtStepSeconds = _stepSeconds;
+        _log(
+          _isPointerShot
+              ? 'shot $_shotNumber: impact; the rock passed '
+                    '${_closestMissMeters.toStringAsFixed(2)} m from the aim '
+                    'point'
+              : 'shot $_shotNumber: impact',
+        );
+      }
+    } else {
+      final secondsSinceHit = _stepSeconds - _hitAtStepSeconds;
+      if (secondsSinceHit >= _impactCaptureDelaySeconds) {
+        _captureOnce('3_impact');
+      }
+      if (secondsSinceHit >= _collapseCaptureDelaySeconds) {
+        _captureOnce('4_collapse');
+      }
+    }
+    if (phase != GamePhase.flying && phase != GamePhase.settling) {
+      _goTo(_Step.resting);
+    }
+  }
+
+  /// Rests a moment, reports how the shot went, then goes on to the next
+  /// shot or winds the scenario down.
+  void _restThenMoveOn(GamePhase phase) {
+    final isLevelOver = phase == GamePhase.won || phase == GamePhase.lost;
+    final restSeconds = isLevelOver ? _restAfterResultSeconds : _restSeconds;
+    if (_stepSeconds < restSeconds) return;
+    _captureOnce(isLevelOver ? '5_result' : '5_rest');
+    _log(
+      'shot $_shotNumber done: ${phase.name}, score ${game.hud.value.score}, '
+      '${game.hud.value.villagersRemaining} villagers left'
+      '${_describePressedVillager()}',
+    );
+    _shotIndex++;
+    if (isLevelOver || _shotIndex >= scenario.shots.length) {
+      _finishShots();
+    } else {
+      _goTo(_Step.waitAim);
+    }
+  }
+
+  /// For a gesture that pressed on a villager: whether that villager went
+  /// down, as the tail of a log line. Otherwise empty.
+  String _describePressedVillager() {
+    final villagers = game.sim.villagers;
+    final pressed = _pressedVillagerIndex;
+    if (!_isPointerShot || pressed < 0 || pressed >= villagers.length) {
+      return '';
+    }
+    return villagers[pressed].isStanding
+        ? ', the villager that was pressed ($pressed) still stands'
+        : ', the villager that was pressed ($pressed) is down';
+  }
+
+  void _waitThenDoThenStep() {
+    if (_stepSeconds < scenario.afterSeconds) return;
+    switch (scenario.then) {
+      case 'menu':
+        game.showMenu();
+      case 'restart':
+        game.restartLevel();
+      case 'next':
+        game.startLevel(game.levelIndex + 1);
+    }
+    _goTo(_Step.lingering);
+  }
+
+  void _lingerThenEnd() {
+    if (_stepSeconds < scenario.lingerSeconds) return;
+    _goTo(_Step.done);
+    _log('scenario over');
+    onDone?.call();
+  }
+
+  // What a nudge step measures: where the aim point started, where it was
+  // on the frame before, and how evenly it moved in between.
+  final vm.Vector3 _nudgeStart = vm.Vector3.zero();
+  final vm.Vector3 _nudgePrevious = vm.Vector3.zero();
+  int _nudgeFrameCount = 0;
+  int _nudgeMovedFrameCount = 0;
+  double _nudgeFastestSpeed = 0;
+  double _nudgeSlowestSpeed = double.infinity;
 
   void _beginNudge(ScenarioShot shot) {
-    _nudgeFrom.setFrom(game.aimPoint);
-    _nudgeLast.setFrom(game.aimPoint);
-    _nudgeFrames = 0;
-    _nudgeMoved = 0;
-    _nudgeFastest = 0;
-    _nudgeSlowest = double.infinity;
+    _nudgeStart.setFrom(game.aimPoint);
+    _nudgePrevious.setFrom(game.aimPoint);
+    _nudgeFrameCount = 0;
+    _nudgeMovedFrameCount = 0;
+    _nudgeFastestSpeed = 0;
+    _nudgeSlowestSpeed = double.infinity;
     if (shot.wheel != 0) {
-      final size = game.viewSize;
-      _log('step ${_shot + 1}: wheel ${shot.wheel} notches');
-      _pointer(Offset(size.width / 2, size.height * 0.4), hover: true);
+      _log('step $_shotNumber: wheel ${shot.wheel} notches');
+      _sendPointer(_midViewPosition(), hover: true);
       WidgetsBinding.instance.handlePointerEvent(
         PointerScrollEvent(
-          device: 71,
+          device: _mouseId,
           kind: PointerDeviceKind.mouse,
-          position: Offset(size.width / 2, size.height * 0.4),
-          scrollDelta: Offset(0, -100 * shot.wheel),
+          position: _midViewPosition(),
+          scrollDelta: Offset(0, -_scrollDeltaPerNotch * shot.wheel),
         ),
       );
     } else {
-      _log('step ${_shot + 1}: holding ${shot.keys} for ${shot.seconds} s');
-      _keys(shot.keys, down: true);
+      _log('step $_shotNumber: holding ${shot.keys} for ${shot.seconds} s');
+      _sendKeys(shot.keys, down: true);
     }
   }
 
-  static const Map<String, (PhysicalKeyboardKey, LogicalKeyboardKey)> _keyMap =
-      {
-        'w': (PhysicalKeyboardKey.keyW, LogicalKeyboardKey.keyW),
-        'a': (PhysicalKeyboardKey.keyA, LogicalKeyboardKey.keyA),
-        's': (PhysicalKeyboardKey.keyS, LogicalKeyboardKey.keyS),
-        'd': (PhysicalKeyboardKey.keyD, LogicalKeyboardKey.keyD),
-      };
+  /// A spot over the level: the middle of the view, a little above center.
+  Offset _midViewPosition() {
+    final size = game.viewSize;
+    return Offset(size.width / 2, size.height * 0.4);
+  }
+
+  static const Map<String, (PhysicalKeyboardKey, LogicalKeyboardKey)>
+  _aimKeysByLetter = {
+    'w': (PhysicalKeyboardKey.keyW, LogicalKeyboardKey.keyW),
+    'a': (PhysicalKeyboardKey.keyA, LogicalKeyboardKey.keyA),
+    's': (PhysicalKeyboardKey.keyS, LogicalKeyboardKey.keyS),
+    'd': (PhysicalKeyboardKey.keyD, LogicalKeyboardKey.keyD),
+  };
 
   /// Presses or lets go of keys as the keyboard would: one down event and,
   /// later, one up event, with no repeats in between.
-  void _keys(String keys, {required bool down}) {
-    for (final name in keys.split('')) {
-      final key = _keyMap[name];
+  void _sendKeys(String letters, {required bool down}) {
+    for (final letter in letters.split('')) {
+      final key = _aimKeysByLetter[letter];
       if (key == null) continue;
+      final (physicalKey, logicalKey) = key;
       HardwareKeyboard.instance.handleKeyEvent(
         down
             ? KeyDownEvent(
-                physicalKey: key.$1,
-                logicalKey: key.$2,
+                physicalKey: physicalKey,
+                logicalKey: logicalKey,
                 timeStamp: Duration.zero,
               )
             : KeyUpEvent(
-                physicalKey: key.$1,
-                logicalKey: key.$2,
+                physicalKey: physicalKey,
+                logicalKey: logicalKey,
                 timeStamp: Duration.zero,
               ),
       );
@@ -700,111 +921,124 @@ class ScenarioRunner {
   }
 
   /// Works out where the gesture for [shot] presses and how far it pulls.
-  void _plan(ScenarioShot shot) {
+  void _planGesture(ScenarioShot shot) {
     final size = game.viewSize;
-    final middle = Offset(size.width / 2, size.height * 0.4);
-    _pressed = -1;
-    _pullTo = shot.power;
-    _slideTo = shot.slide * size.width;
-    final index = shot.villager;
+    _pressedVillagerIndex = -1;
+    _targetPull = shot.power;
+    _targetSlidePixels = shot.slide * size.width;
+    final index = shot.villagerIndex;
     if (shot.onSling) {
-      _press = game.slingScreenPosition ?? middle;
+      _pressPosition = game.slingScreenPosition ?? _midViewPosition();
     } else if (shot.pressAt case final at?) {
-      _press = Offset(at.dx * size.width, at.dy * size.height);
+      _pressPosition = Offset(at.dx * size.width, at.dy * size.height);
     } else if (index != null) {
-      final villagers = game.sim.villagers;
-      final standing =
-          index >= 0 && index < villagers.length && villagers[index].isStanding;
-      final vm.Vector3 target = standing
-          ? villagers[index].position
-          : game.levelSpecs[game.levelIndex].focus;
-      final at = game.projectToScreen(target);
-      if (at == null) _log('villager $index is out of view; pressing mid-view');
-      _press = at ?? middle;
-      if (standing && at != null) _pressed = index;
-      if (!shot.gesture) {
-        // "@N/PITCH" through the pointer: the pull that arrives at that
-        // elevation; the game then finds the elevation for that pull.
-        final solved = Sling.aimAt(
-          target,
-          pitchDeg: shot.pitchDeg,
-          rest: game.slingRest,
-        );
-        if (solved == null) {
-          _log('no pull reaches villager $index at pitch ${shot.pitchDeg}');
-        }
-        _pullTo = solved?.power ?? 0.7;
-      }
+      _planPressOnVillager(shot, index);
     } else {
-      _press = middle;
+      _pressPosition = _midViewPosition();
     }
-    _miss = double.infinity;
+    _closestMissMeters = double.infinity;
+  }
+
+  void _planPressOnVillager(ScenarioShot shot, int index) {
+    final isStanding = _isStandingVillager(index);
+    final target = _targetForVillager(index);
+    final onScreen = game.projectToScreen(target);
+    if (onScreen == null) {
+      _log('villager $index is out of view; pressing mid-view');
+    }
+    _pressPosition = onScreen ?? _midViewPosition();
+    if (isStanding && onScreen != null) _pressedVillagerIndex = index;
+    if (!shot.isGesture) {
+      // "@N/PITCH" through the pointer: the pull that arrives at that
+      // elevation; the game then finds the elevation for that pull.
+      final solved = Sling.aimAt(
+        target,
+        pitchDeg: shot.pitchDeg,
+        rest: game.slingRest,
+      );
+      if (solved == null) {
+        _log('no pull reaches villager $index at pitch ${shot.pitchDeg}');
+      }
+      _targetPull = solved?.power ?? _fallbackPower;
+    }
   }
 
   /// Where the pointer is when [share] of the gesture has been made.
-  Offset _dragged(double share) => Offset(
-    _press.dx + _slideTo * share,
-    PullRule.pointerYFor(_press.dy, _pullTo * share, game.viewSize.height),
+  Offset _pointerPositionAt(double share) => Offset(
+    _pressPosition.dx + _targetSlidePixels * share,
+    PullRule.pointerYFor(
+      _pressPosition.dy,
+      _targetPull * share,
+      game.viewSize.height,
+    ),
   );
 
-  double _miss = double.infinity;
+  /// The closest the flying rock has come to the aim point, in meters.
+  double _closestMissMeters = double.infinity;
 
-  /// Remembers how close the flying rock has come to the aim point.
   void _trackMiss(vm.Vector3 rock) {
-    final d = rock.distanceTo(game.aimPoint);
-    if (d < _miss) _miss = d;
+    final distance = rock.distanceTo(game.aimPoint);
+    if (distance < _closestMissMeters) _closestMissMeters = distance;
   }
 
-  void _pointer(
+  /// Sends one event of the scripted mouse at [position]: a hover, a press
+  /// ([down]), a release ([up]) or, with none of those, a drag.
+  void _sendPointer(
     Offset position, {
     bool down = false,
     bool up = false,
     bool hover = false,
   }) {
-    const id = 71;
     const kind = PointerDeviceKind.mouse;
     final binding = WidgetsBinding.instance;
-    if (!_mouseAdded) {
-      _mouseAdded = true;
+    if (!_isMouseAdded) {
+      _isMouseAdded = true;
       binding.handlePointerEvent(
-        PointerAddedEvent(device: id, kind: kind, position: position),
+        PointerAddedEvent(device: _mouseId, kind: kind, position: position),
       );
     }
-    final PointerEvent event = hover
-        ? PointerHoverEvent(device: id, kind: kind, position: position)
-        : down
-        ? PointerDownEvent(
-            pointer: id,
-            device: id,
-            kind: kind,
-            position: position,
-          )
-        : up
-        ? PointerUpEvent(
-            pointer: id,
-            device: id,
-            kind: kind,
-            position: position,
-          )
-        : PointerMoveEvent(
-            pointer: id,
-            device: id,
-            kind: kind,
-            position: position,
-            buttons: kPrimaryMouseButton,
-          );
+    final PointerEvent event;
+    if (hover) {
+      event = PointerHoverEvent(
+        device: _mouseId,
+        kind: kind,
+        position: position,
+      );
+    } else if (down) {
+      event = PointerDownEvent(
+        pointer: _mouseId,
+        device: _mouseId,
+        kind: kind,
+        position: position,
+      );
+    } else if (up) {
+      event = PointerUpEvent(
+        pointer: _mouseId,
+        device: _mouseId,
+        kind: kind,
+        position: position,
+      );
+    } else {
+      event = PointerMoveEvent(
+        pointer: _mouseId,
+        device: _mouseId,
+        kind: kind,
+        position: position,
+        buttons: kPrimaryMouseButton,
+      );
+    }
     binding.handlePointerEvent(event);
   }
 
   // The shots are over: the then= step and the end of the scenario follow
   // from the frame loop, after the waits the scenario asks for.
-  void _finish() {
+  void _finishShots() {
     if (_step == _Step.done ||
         _step == _Step.after ||
         _step == _Step.lingering) {
       return;
     }
-    _go(_Step.after);
+    _goTo(_Step.after);
     _log('finished in phase ${game.phase.name}');
   }
 }

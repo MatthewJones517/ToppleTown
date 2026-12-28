@@ -14,13 +14,13 @@ import '../ui/dev/fake_game_controller.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  const demo = bool.fromEnvironment('DEMO');
-  const busy = bool.fromEnvironment('BUSY');
+  const playsItself = bool.fromEnvironment('DEMO');
+  const hasBusyBackdrop = bool.fromEnvironment('BUSY');
   final game = FakeGameController(
     simulate: true,
-    backdrop: busy ? FakeBackdrop.busy : FakeBackdrop.gradient,
+    backdrop: hasBusyBackdrop ? FakeBackdrop.busy : FakeBackdrop.gradient,
   );
-  if (demo) {
+  if (playsItself) {
     game.runDemo();
   } else {
     game.boot();

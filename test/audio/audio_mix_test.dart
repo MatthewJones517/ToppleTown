@@ -14,10 +14,15 @@ double sourceLufs(Sfx sfx) => switch (sfx) {
   _ => -16,
 };
 
-double heardLufs(Sfx sfx) =>
-    sourceLufs(sfx) + 20 * math.log(sfxMix(sfx).gain) / math.ln10;
+/// The same measurement for the two loops that play all the time.
+const int ambientMeadowSourceLufs = -26;
+const int musicLoopSourceLufs = -21;
 
-double db(double gain) => 20 * math.log(gain) / math.ln10;
+/// How loud [sfx] is heard: its source loudness, turned down by its gain in
+/// the mixing table.
+double heardLufs(Sfx sfx) => sourceLufs(sfx) + gainToDecibels(sfxMix(sfx).gain);
+
+double gainToDecibels(double gain) => 20 * math.log(gain) / math.ln10;
 
 void main() {
   group('mixing table', () {
@@ -57,8 +62,11 @@ void main() {
     });
 
     test('ambience is low and music lower still', () {
-      final ambient = -26 + db(loopMix(SfxLoop.ambientMeadow).gain);
-      final music = -21 + db(loopMix(SfxLoop.music).gain);
+      final ambient =
+          ambientMeadowSourceLufs +
+          gainToDecibels(loopMix(SfxLoop.ambientMeadow).gain);
+      final music =
+          musicLoopSourceLufs + gainToDecibels(loopMix(SfxLoop.music).gain);
       final quietestImpact = [
         Sfx.impactWood,
         Sfx.impactStone,
@@ -93,7 +101,7 @@ void main() {
       ]) {
         expect(sfxMix(sfx).pitchJitter, 0, reason: '$sfx');
         expect(sfxMix(sfx).channel, AudioChannel.ui, reason: '$sfx');
-        expect(sfxMix(sfx).positional, isFalse, reason: '$sfx');
+        expect(sfxMix(sfx).isPositional, isFalse, reason: '$sfx');
       }
     });
 
@@ -116,8 +124,8 @@ void main() {
 
     test('each newcomer is quieter than the one before', () {
       var previous = 1.0;
-      for (var live = 1; live <= 12; live++) {
-        final gain = crowdGain(live, SfxFamily.impact.crowding);
+      for (var liveCount = 1; liveCount <= 12; liveCount++) {
+        final gain = crowdGain(liveCount, SfxFamily.impact.crowding);
         expect(gain, lessThan(previous));
         expect(gain, greaterThan(0.3));
         previous = gain;
@@ -127,8 +135,9 @@ void main() {
     test('a full family of impacts sums to under twice one impact', () {
       // Voices of different sounds add in power.
       var power = 0.0;
-      for (var live = 0; live < SfxFamily.impact.maxVoices; live++) {
-        final gain = crowdGain(live, SfxFamily.impact.crowding);
+      final cap = SfxFamily.impact.maxVoices;
+      for (var liveCount = 0; liveCount < cap; liveCount++) {
+        final gain = crowdGain(liveCount, SfxFamily.impact.crowding);
         power += gain * gain;
       }
       final sum = math.sqrt(power);
@@ -142,7 +151,7 @@ void main() {
     test('never repeats the last one and reaches every other', () {
       final random = math.Random(3);
       for (final count in [2, 3, 4]) {
-        var last = -1;
+        var last = noVariation;
         final seen = <int>{};
         for (var i = 0; i < 200; i++) {
           final pick = pickVariation(count, last, random);
@@ -157,19 +166,19 @@ void main() {
 
     test('is even among the variations that are allowed', () {
       final random = math.Random(11);
-      final counts = List<int>.filled(4, 0);
+      final pickCounts = List<int>.filled(4, 0);
       for (var i = 0; i < 3000; i++) {
-        counts[pickVariation(4, 1, random)]++;
+        pickCounts[pickVariation(4, 1, random)]++;
       }
-      expect(counts[1], 0);
+      expect(pickCounts[1], 0);
       for (final index in [0, 2, 3]) {
-        expect(counts[index], inInclusiveRange(900, 1100));
+        expect(pickCounts[index], inInclusiveRange(900, 1100));
       }
     });
 
     test('a single variation is always picked', () {
       final random = math.Random(1);
-      expect(pickVariation(1, -1, random), 0);
+      expect(pickVariation(1, noVariation, random), 0);
       expect(pickVariation(1, 0, random), 0);
     });
   });
@@ -180,7 +189,7 @@ void main() {
       expect(WorldFalloff.gainAt(5), 1);
       expect(WorldFalloff.gainAt(20), greaterThan(0.8));
       // Within 4 dB of full level at the far end of the play field.
-      expect(db(WorldFalloff.gainAt(40)), greaterThan(-4));
+      expect(gainToDecibels(WorldFalloff.gainAt(40)), greaterThan(-4));
     });
 
     test('reaches silence, so far debris frees its voice', () {

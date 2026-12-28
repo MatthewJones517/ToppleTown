@@ -65,7 +65,23 @@ class AimSolution {
 }
 
 abstract final class Sling {
-  static const double _d2r = math.pi / 180;
+  static const double _degreesToRadians = math.pi / 180;
+
+  /// The solver integrates velocity before position in
+  /// [Tuning.solverSubsteps] slices of each fixed step, each this long.
+  /// That puts a rock a little lower than the textbook parabola (see
+  /// [trajectory]).
+  static const double _substepSeconds =
+      Tuning.fixedTimestep / Tuning.solverSubsteps;
+
+  /// The solver's low parabola is the textbook one of a rock that left
+  /// with this much less upward speed.
+  static const double _upwardSpeedShortfall =
+      0.5 * Tuning.gravity * Tuning.fixedTimestep / Tuning.solverSubsteps;
+
+  /// Keeps a ground distance that is divided by away from zero (a target
+  /// straight above or below the pouch).
+  static const double _minGroundDistance = 1e-6;
 
   /// The default pouch rest position (see [Tuning.slingRestY]).
   static vm.Vector3 get defaultRest =>
@@ -73,16 +89,17 @@ abstract final class Sling {
 
   /// Unit direction the rock leaves in.
   static vm.Vector3 direction(double yawDeg, double pitchDeg) {
-    final yaw = yawDeg * _d2r;
-    final pitch = pitchDeg * _d2r;
-    final flat = math.cos(pitch);
+    final yaw = yawDeg * _degreesToRadians;
+    final pitch = pitchDeg * _degreesToRadians;
+    final levelShare = math.cos(pitch);
     return vm.Vector3(
-      math.sin(yaw) * flat,
+      math.sin(yaw) * levelShare,
       math.sin(pitch),
-      -math.cos(yaw) * flat,
+      -math.cos(yaw) * levelShare,
     );
   }
 
+  /// Launch speed in m/s for a pull of [power], 0 to 1.
   static double speed(double power) =>
       Tuning.launchSpeedMin +
       (Tuning.launchSpeedMax - Tuning.launchSpeedMin) * power.clamp(0.0, 1.0);
@@ -90,12 +107,13 @@ abstract final class Sling {
   /// Where the pouch (and the rock in it) sits for [aim]: straight back
   /// from [rest] against the shot direction.
   static vm.Vector3 pouchPosition(vm.Vector3 rest, SlingAim aim) {
-    final back =
+    final pullBack =
         direction(aim.yawDeg, aim.pitchDeg) *
         (-Tuning.maxStretch * aim.power.clamp(0.0, 1.0));
-    return rest + back;
+    return rest + pullBack;
   }
 
+  /// The velocity the rock leaves with for [aim].
   static vm.Vector3 velocity(SlingAim aim) =>
       direction(aim.yawDeg, aim.pitchDeg) * speed(aim.power);
 
@@ -113,16 +131,13 @@ abstract final class Sling {
     List<vm.Vector3> out,
   ) {
     for (var i = 0; i < out.length; i++) {
-      final t = i * stepSeconds;
+      final seconds = i * stepSeconds;
       out[i].setValues(
-        start.x + velocity.x * t,
+        start.x + velocity.x * seconds,
         start.y +
-            velocity.y * t -
-            0.5 *
-                Tuning.gravity *
-                t *
-                (t + Tuning.fixedTimestep / Tuning.solverSubsteps),
-        start.z + velocity.z * t,
+            velocity.y * seconds -
+            0.5 * Tuning.gravity * seconds * (seconds + _substepSeconds),
+        start.z + velocity.z * seconds,
       );
     }
   }
@@ -131,13 +146,22 @@ abstract final class Sling {
   /// to come down to [floorY], on the same slightly low parabola as
   /// [trajectory]. Zero when it starts below the floor going down.
   static double timeToHeight(double startY, double velocityY, double floorY) {
-    final vy =
-        velocityY -
-        0.5 * Tuning.gravity * Tuning.fixedTimestep / Tuning.solverSubsteps;
-    final under = vy * vy + 2 * Tuning.gravity * (startY - floorY);
-    if (under <= 0) return 0;
-    return math.max(0, (vy + math.sqrt(under)) / Tuning.gravity);
+    final upwardSpeed = velocityY - _upwardSpeedShortfall;
+    // Solving startY + upwardSpeed * t - gravity * t * t / 2 = floorY for
+    // the later of the two times.
+    final discriminant =
+        upwardSpeed * upwardSpeed + 2 * Tuning.gravity * (startY - floorY);
+    if (discriminant <= 0) return 0;
+    return math.max(
+      0,
+      (upwardSpeed + math.sqrt(discriminant)) / Tuning.gravity,
+    );
   }
+
+  /// [solve] refines the elevation at most this many times, and stops as
+  /// soon as it changes by less than the tolerance (radians).
+  static const int _maxPitchIterations = 24;
+  static const double _pitchTolerance = 1e-8;
 
   /// What the player's aiming does: for a pull of [power], the heading and
   /// the elevation of the low arc that passes through [target], starting
@@ -157,83 +181,109 @@ abstract final class Sling {
     AimSolution? into,
     double floorY = rockRadius,
   }) {
-    final out = into ?? AimSolution();
+    final solution = into ?? AimSolution();
     final origin = rest ?? defaultRest;
     final pull = power.clamp(0.0, 1.0);
-    final v = speed(pull);
-    final v2 = v * v;
-    const g = Tuning.gravity;
-    // The solver's parabola is a touch low (see [trajectory]): as if the
-    // rock left with this much less upward speed.
-    const lowBy = 0.5 * g * Tuning.fixedTimestep / Tuning.solverSubsteps;
+    final launchSpeed = speed(pull);
+    final launchSpeedSquared = launchSpeed * launchSpeed;
+    const gravity = Tuning.gravity;
 
     final dx = target.x - origin.x;
     final dz = target.z - origin.z;
-    var yaw = math.atan2(dx, -dz) / _d2r;
-    var limited = false;
-    if (yaw.abs() > Tuning.maxYawDeg) {
-      yaw = yaw.clamp(-Tuning.maxYawDeg, Tuning.maxYawDeg);
-      limited = true;
+    var yawDeg = math.atan2(dx, -dz) / _degreesToRadians;
+    var isYawLimited = false;
+    if (yawDeg.abs() > Tuning.maxYawDeg) {
+      yawDeg = yawDeg.clamp(-Tuning.maxYawDeg, Tuning.maxYawDeg);
+      isYawLimited = true;
     }
     // The pouch goes straight back along the shot, so the heading from the
     // pouch is the heading from its rest; only the distance and the height
     // of the launch point depend on the elevation, and that is iterated.
-    final flatRest = math.sqrt(dx * dx + dz * dz);
-    final back = Tuning.maxStretch * pull;
-    const minPitch = Tuning.minPitchDeg * _d2r;
-    const maxPitch = Tuning.maxPitchDeg * _d2r;
+    final groundDistanceFromRest = math.sqrt(dx * dx + dz * dz);
+    final pullBackDistance = Tuning.maxStretch * pull;
+    const minPitch = Tuning.minPitchDeg * _degreesToRadians;
+    const maxPitch = Tuning.maxPitchDeg * _degreesToRadians;
 
+    // First guess: straight at the target, and as long in the air as a
+    // level shot would be.
     var pitch = math
-        .atan2(target.y - origin.y, math.max(flatRest, 1e-6))
+        .atan2(
+          target.y - origin.y,
+          math.max(groundDistanceFromRest, _minGroundDistance),
+        )
         .clamp(minPitch, maxPitch);
-    var seconds = flatRest / v;
-    var short = false;
-    var clamped = false;
-    var flat = flatRest;
-    for (var i = 0; i < 24; i++) {
-      final cosPitch = math.cos(pitch);
-      flat = math.max(flatRest + back * cosPitch, 1e-6);
+    var flightSeconds = groundDistanceFromRest / launchSpeed;
+    var isShort = false;
+    var isPitchLimited = false;
+    for (var i = 0; i < _maxPitchIterations; i++) {
+      // Ground distance and rise from the launch point, which is the pouch
+      // pulled back along the current guess.
+      final groundDistance = math.max(
+        groundDistanceFromRest + pullBackDistance * math.cos(pitch),
+        _minGroundDistance,
+      );
       final rise =
-          target.y - (origin.y - back * math.sin(pitch)) + lowBy * seconds;
-      final under = v2 * v2 - g * (g * flat * flat + 2 * rise * v2);
-      double next;
-      if (under >= 0) {
-        short = false;
-        next = math.atan((v2 - math.sqrt(under)) / (g * flat));
+          target.y -
+          (origin.y - pullBackDistance * math.sin(pitch)) +
+          _upwardSpeedShortfall * flightSeconds;
+      // The textbook launch angle through a point: the arc exists when
+      // this is not negative.
+      final discriminant =
+          launchSpeedSquared * launchSpeedSquared -
+          gravity *
+              (gravity * groundDistance * groundDistance +
+                  2 * rise * launchSpeedSquared);
+      double nextPitch;
+      if (discriminant >= 0) {
+        isShort = false;
+        // Of the two arcs through the point, the low one.
+        nextPitch = math.atan(
+          (launchSpeedSquared - math.sqrt(discriminant)) /
+              (gravity * groundDistance),
+        );
       } else {
         // Out of reach: the elevation that carries farthest along the
         // sight line, halfway between it and straight up.
-        short = true;
-        next = math.pi / 4 + math.atan2(rise, flat) / 2;
+        isShort = true;
+        nextPitch = math.pi / 4 + math.atan2(rise, groundDistance) / 2;
       }
-      clamped = next < minPitch || next > maxPitch;
-      next = next.clamp(minPitch, maxPitch);
-      seconds = flat / (v * math.cos(next));
-      final done = (next - pitch).abs() < 1e-8;
-      pitch = next;
-      if (done) break;
+      isPitchLimited = nextPitch < minPitch || nextPitch > maxPitch;
+      nextPitch = nextPitch.clamp(minPitch, maxPitch);
+      flightSeconds = groundDistance / (launchSpeed * math.cos(nextPitch));
+      final hasConverged = (nextPitch - pitch).abs() < _pitchTolerance;
+      pitch = nextPitch;
+      if (hasConverged) break;
     }
 
-    out
-      ..yawDeg = yaw
-      ..pitchDeg = pitch / _d2r
-      ..power = pull
-      ..reach = short
-          ? AimReach.short
-          : (clamped || limited)
-          ? AimReach.limited
-          : AimReach.onTarget;
-    if (out.reach == AimReach.onTarget) {
-      out.flightSeconds = seconds;
+    final AimReach reach;
+    if (isShort) {
+      reach = AimReach.short;
+    } else if (isPitchLimited || isYawLimited) {
+      reach = AimReach.limited;
     } else {
-      out.flightSeconds = timeToHeight(
-        origin.y - back * math.sin(pitch),
-        v * math.sin(pitch),
+      reach = AimReach.onTarget;
+    }
+    solution
+      ..yawDeg = yawDeg
+      ..pitchDeg = pitch / _degreesToRadians
+      ..power = pull
+      ..reach = reach;
+    if (reach == AimReach.onTarget) {
+      solution.flightSeconds = flightSeconds;
+    } else {
+      solution.flightSeconds = timeToHeight(
+        origin.y - pullBackDistance * math.sin(pitch),
+        launchSpeed * math.sin(pitch),
         floorY,
       );
     }
-    return out;
+    return solution;
   }
+
+  /// [aimAt] refines the pull at most this many times, and stops as soon
+  /// as it changes by less than the tolerance.
+  static const int _maxPowerIterations = 16;
+  static const double _powerTolerance = 1e-5;
 
   /// The aim that sends a rock through [target] at elevation [pitchDeg], or
   /// null when no pull is strong (or weak) enough. A design-time helper for
@@ -246,28 +296,34 @@ abstract final class Sling {
   }) {
     final origin = rest ?? defaultRest;
     final yawDeg =
-        math.atan2(target.x - origin.x, -(target.z - origin.z)) / _d2r;
-    final pitch = pitchDeg * _d2r;
+        math.atan2(target.x - origin.x, -(target.z - origin.z)) /
+        _degreesToRadians;
+    final pitch = pitchDeg * _degreesToRadians;
     final cosPitch = math.cos(pitch);
     // The launch point moves back with the pull, so iterate to a fixed point.
     var power = 0.5;
-    for (var i = 0; i < 16; i++) {
+    for (var i = 0; i < _maxPowerIterations; i++) {
       final aim = SlingAim(yawDeg: yawDeg, pitchDeg: pitchDeg, power: power);
-      final from = pouchPosition(origin, aim);
-      final dx = target.x - from.x;
-      final dz = target.z - from.z;
-      final flat = math.sqrt(dx * dx + dz * dz);
-      final rise = target.y - from.y;
+      final launchPoint = pouchPosition(origin, aim);
+      final dx = target.x - launchPoint.x;
+      final dz = target.z - launchPoint.z;
+      final groundDistance = math.sqrt(dx * dx + dz * dz);
+      final rise = target.y - launchPoint.y;
+      // The textbook speed that carries a rock through a point at a given
+      // elevation; there is none when the point is above the line of fire.
       final denominator =
-          2 * cosPitch * cosPitch * (flat * math.tan(pitch) - rise);
+          2 * cosPitch * cosPitch * (groundDistance * math.tan(pitch) - rise);
       if (denominator <= 0) return null;
-      final needed = math.sqrt(Tuning.gravity * flat * flat / denominator);
-      final next =
-          (needed - Tuning.launchSpeedMin) /
+      final neededSpeed = math.sqrt(
+        Tuning.gravity * groundDistance * groundDistance / denominator,
+      );
+      final nextPower =
+          (neededSpeed - Tuning.launchSpeedMin) /
           (Tuning.launchSpeedMax - Tuning.launchSpeedMin);
-      final done = (next - power).abs() < 1e-5;
-      power = next;
-      if (done) break;
+      final hasConverged = (nextPower - power).abs() < _powerTolerance;
+      power = nextPower;
+      if (hasConverged) break;
+      // Far outside what the sling can do: give up.
       if (power < -0.5 || power > 1.5) return null;
     }
     if (power < 0 || power > 1) return null;

@@ -10,10 +10,16 @@ import '../theme.dart';
 
 enum Glyph {
   rock,
+
+  /// The faint mark left where a rock that has been thrown used to be.
   rockSpent,
   face,
-  faceKo,
+
+  /// A face that has been knocked out: grey, with crosses for eyes.
+  faceKnockedOut,
   star,
+
+  /// The faint mark where a star that was not earned would be.
   starEmpty,
   lock,
   pause,
@@ -26,10 +32,13 @@ enum Glyph {
   soundOff,
   fullscreen,
   fullscreenExit,
+
+  /// A dot with an arrow down from it: "press here and pull back".
   drag,
   check,
 }
 
+/// One [Glyph] as a square widget.
 class GlyphIcon extends StatelessWidget {
   const GlyphIcon(this.glyph, {super.key, this.size = 32, this.color});
 
@@ -49,126 +58,97 @@ class GlyphIcon extends StatelessWidget {
   }
 }
 
+/// Paints one [Glyph].
+///
+/// Every glyph is drawn on a board 100 units wide and 100 high, which
+/// [paint] scales to the size asked for. So every coordinate in this class
+/// is a position on that board: (0, 0) is its top left corner and (50, 50)
+/// its middle.
+///
+/// The thick outlines come from drawing each shape twice: first fatter and
+/// in ink, then at its real size in colour on top. Where a glyph has
+/// several parts, the order they are painted in decides which outline
+/// shows in front.
 class GlyphPainter extends CustomPainter {
   const GlyphPainter(this.glyph, {this.color});
 
   final Glyph glyph;
+
+  /// See [GlyphIcon.color].
   final Color? color;
 
   static const Color _ink = UiColors.ink;
 
+  /// The colour of the single-colour glyphs.
+  Color get _flatColor => color ?? UiColors.white;
+
   @override
   void paint(Canvas canvas, Size size) {
     canvas.save();
-    // Everything below is drawn on a 100 by 100 board.
     canvas.scale(size.shortestSide / 100);
     switch (glyph) {
       case Glyph.rock:
-        _rock(canvas, spent: false);
+        _paintRock(canvas, isSpent: false);
       case Glyph.rockSpent:
-        _rock(canvas, spent: true);
+        _paintRock(canvas, isSpent: true);
       case Glyph.face:
-        _face(canvas, ko: false);
-      case Glyph.faceKo:
-        _face(canvas, ko: true);
+        _paintFace(canvas, isKnockedOut: false);
+      case Glyph.faceKnockedOut:
+        _paintFace(canvas, isKnockedOut: true);
       case Glyph.star:
-        _star(canvas, filled: true);
+        _paintStar(canvas, isFilled: true);
       case Glyph.starEmpty:
-        _star(canvas, filled: false);
+        _paintStar(canvas, isFilled: false);
       case Glyph.lock:
-        _lock(canvas);
+        _paintLock(canvas);
       case Glyph.pause:
-        _stamp(
-          canvas,
-          Path()
-            ..addRRect(
-              RRect.fromLTRBR(26, 22, 42, 78, const Radius.circular(4)),
-            )
-            ..addRRect(
-              RRect.fromLTRBR(58, 22, 74, 78, const Radius.circular(4)),
-            ),
-        );
+        _paintPause(canvas);
       case Glyph.play:
-        _stamp(
-          canvas,
-          _poly(const [Offset(34, 22), Offset(80, 50), Offset(34, 78)]),
-        );
+        _paintPlay(canvas);
       case Glyph.restart:
-        _restart(canvas);
+        _paintRestart(canvas);
       case Glyph.arrowRight:
-        _stamp(canvas, _arrow());
+        _paintFlatShape(canvas, _rightArrow());
       case Glyph.arrowLeft:
-        canvas.translate(100, 0);
-        canvas.scale(-1, 1);
-        _stamp(canvas, _arrow());
+        _mirrorLeftToRight(canvas);
+        _paintFlatShape(canvas, _rightArrow());
       case Glyph.home:
-        _stamp(
-          canvas,
-          _poly(const [
-            Offset(50, 16),
-            Offset(86, 48),
-            Offset(74, 48),
-            Offset(74, 82),
-            Offset(26, 82),
-            Offset(26, 48),
-            Offset(14, 48),
-          ]),
-        );
-        canvas.drawRRect(
-          RRect.fromLTRBR(42, 58, 58, 86, const Radius.circular(5)),
-          Paint()..color = _ink,
-        );
+        _paintHome(canvas);
       case Glyph.soundOn:
-        _speaker(canvas, on: true);
+        _paintSpeaker(canvas, isOn: true);
       case Glyph.soundOff:
-        _speaker(canvas, on: false);
+        _paintSpeaker(canvas, isOn: false);
       case Glyph.fullscreen:
-        _corners(canvas, outward: true);
+        _paintFullscreenBrackets(canvas, pointOutward: true);
       case Glyph.fullscreenExit:
-        _corners(canvas, outward: false);
+        _paintFullscreenBrackets(canvas, pointOutward: false);
       case Glyph.drag:
-        _stamp(
-          canvas,
-          Path()..addOval(
-            Rect.fromCircle(center: const Offset(50, 22), radius: 10),
-          ),
-        );
-        _stamp(
-          canvas,
-          _poly(const [
-            Offset(44, 46),
-            Offset(56, 46),
-            Offset(56, 66),
-            Offset(68, 66),
-            Offset(50, 88),
-            Offset(32, 66),
-            Offset(44, 66),
-          ]),
-        );
+        _paintDragHint(canvas);
       case Glyph.check:
-        final path = Path()
-          ..moveTo(22, 52)
-          ..lineTo(42, 72)
-          ..lineTo(80, 28);
-        _line(canvas, path, 28, _ink);
-        _line(canvas, path, 12, color ?? UiColors.white);
+        _paintCheck(canvas);
     }
     canvas.restore();
   }
 
-  static Path _poly(List<Offset> points) => Path()..addPolygon(points, true);
+  // ---------------------------------------------------------------------
+  // The strokes and fills every glyph is built from.
 
-  static Path _arrow() => _poly(const [
-    Offset(18, 40),
-    Offset(50, 40),
-    Offset(50, 22),
-    Offset(84, 50),
-    Offset(50, 78),
-    Offset(50, 60),
-    Offset(18, 60),
-  ]);
+  static Path _closedPolygon(List<Offset> corners) =>
+      Path()..addPolygon(corners, true);
 
-  static void _line(Canvas canvas, Path path, double width, Color color) {
+  /// Flips the board, so what is drawn next comes out facing the other way.
+  static void _mirrorLeftToRight(Canvas canvas) {
+    canvas.translate(100, 0);
+    canvas.scale(-1, 1);
+  }
+
+  /// Draws along [path] with a round-ended, round-cornered pen.
+  static void _strokePath(
+    Canvas canvas,
+    Path path, {
+    required double width,
+    required Color color,
+  }) {
     canvas.drawPath(
       path,
       Paint()
@@ -180,42 +160,271 @@ class GlyphPainter extends CustomPainter {
     );
   }
 
-  /// Fills [path] with rounded corners and an ink outline around it.
-  static void _blob(
+  /// A line along [path] that is [width] wide in [color], on an ink line
+  /// [widthWithOutline] wide. What shows of the ink either side is the
+  /// outline.
+  static void _paintOutlinedLine(
+    Canvas canvas,
+    Path path, {
+    required double widthWithOutline,
+    required double width,
+    required Color color,
+  }) {
+    _strokePath(canvas, path, width: widthWithOutline, color: _ink);
+    _strokePath(canvas, path, width: width, color: color);
+  }
+
+  /// Fills [path] with [fill], softens its corners and puts an ink outline
+  /// around it.
+  ///
+  /// Both the soft corners and the outline are round-cornered strokes drawn
+  /// along the edge of the shape. A stroke is centred on the edge, so half
+  /// of its width lands outside the shape. A stroke [cornerRounding] wide
+  /// in the fill colour therefore swells the shape a little and rounds it
+  /// off, and a wider ink stroke underneath shows [outlineWidth] beyond
+  /// that.
+  static void _paintOutlinedShape(
     Canvas canvas,
     Path path,
     Paint fill, {
-    double outline = 8,
-    double round = 6,
-    Color ink = _ink,
+    required double outlineWidth,
+    required double cornerRounding,
   }) {
-    _line(canvas, path, round + outline * 2, ink);
-    canvas.drawPath(path, Paint()..color = ink);
-    if (round > 0) {
-      final edge = Paint()
+    _strokePath(
+      canvas,
+      path,
+      width: cornerRounding + outlineWidth * 2,
+      color: _ink,
+    );
+    canvas.drawPath(path, Paint()..color = _ink);
+    if (cornerRounding > 0) {
+      final roundedEdge = Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = round
+        ..strokeWidth = cornerRounding
         ..strokeJoin = StrokeJoin.round
         ..strokeCap = StrokeCap.round
         ..color = fill.color
         ..shader = fill.shader;
-      canvas.drawPath(path, edge);
+      canvas.drawPath(path, roundedEdge);
     }
     canvas.drawPath(path, fill);
   }
 
-  void _stamp(Canvas canvas, Path path) {
-    _blob(
+  /// An outlined shape in the glyph's one colour.
+  void _paintFlatShape(Canvas canvas, Path path) {
+    _paintOutlinedShape(
       canvas,
       path,
-      Paint()..color = color ?? UiColors.white,
-      outline: 8,
-      round: 5,
+      Paint()..color = _flatColor,
+      outlineWidth: 8,
+      cornerRounding: 5,
     );
   }
 
-  void _rock(Canvas canvas, {required bool spent}) {
-    const raw = [
+  /// A faint ink shadow of [path], for a place with nothing in it: a rock
+  /// already thrown, a star not earned.
+  static void _paintGhost(
+    Canvas canvas,
+    Path path, {
+    required double edgeWidth,
+    required double opacity,
+  }) {
+    final faintInk = _ink.withValues(alpha: opacity);
+    _strokePath(canvas, path, width: edgeWidth, color: faintInk);
+    canvas.drawPath(path, Paint()..color = faintInk);
+  }
+
+  // ---------------------------------------------------------------------
+  // The single-colour glyphs.
+
+  void _paintPause(Canvas canvas) {
+    const barCorner = Radius.circular(4);
+    final twoBars = Path()
+      ..addRRect(RRect.fromLTRBR(26, 22, 42, 78, barCorner))
+      ..addRRect(RRect.fromLTRBR(58, 22, 74, 78, barCorner));
+    _paintFlatShape(canvas, twoBars);
+  }
+
+  void _paintPlay(Canvas canvas) {
+    final triangle = _closedPolygon(const [
+      Offset(34, 22),
+      Offset(80, 50),
+      Offset(34, 78),
+    ]);
+    _paintFlatShape(canvas, triangle);
+  }
+
+  static Path _rightArrow() => _closedPolygon(const [
+    Offset(18, 40),
+    Offset(50, 40),
+    Offset(50, 22),
+    Offset(84, 50),
+    Offset(50, 78),
+    Offset(50, 60),
+    Offset(18, 60),
+  ]);
+
+  void _paintHome(Canvas canvas) {
+    final house = _closedPolygon(const [
+      Offset(50, 16),
+      Offset(86, 48),
+      Offset(74, 48),
+      Offset(74, 82),
+      Offset(26, 82),
+      Offset(26, 48),
+      Offset(14, 48),
+    ]);
+    _paintFlatShape(canvas, house);
+    final door = RRect.fromLTRBR(42, 58, 58, 86, const Radius.circular(5));
+    canvas.drawRRect(door, Paint()..color = _ink);
+  }
+
+  void _paintDragHint(Canvas canvas) {
+    final dot = Path()
+      ..addOval(Rect.fromCircle(center: const Offset(50, 22), radius: 10));
+    _paintFlatShape(canvas, dot);
+    final downArrow = _closedPolygon(const [
+      Offset(44, 46),
+      Offset(56, 46),
+      Offset(56, 66),
+      Offset(68, 66),
+      Offset(50, 88),
+      Offset(32, 66),
+      Offset(44, 66),
+    ]);
+    _paintFlatShape(canvas, downArrow);
+  }
+
+  void _paintCheck(Canvas canvas) {
+    final tick = Path()
+      ..moveTo(22, 52)
+      ..lineTo(42, 72)
+      ..lineTo(80, 28);
+    _paintOutlinedLine(
+      canvas,
+      tick,
+      widthWithOutline: 28,
+      width: 12,
+      color: _flatColor,
+    );
+  }
+
+  void _paintRestart(Canvas canvas) {
+    // Most of a circle, clockwise, with an arrowhead on its end.
+    const center = Offset(50, 54);
+    const radius = 25.0;
+    const startRadians = -10 * math.pi / 180;
+    const sweepRadians = 235 * math.pi / 180;
+    const endRadians = startRadians + sweepRadians;
+    final arc = Path()
+      ..addArc(
+        Rect.fromCircle(center: center, radius: radius),
+        startRadians,
+        sweepRadians,
+      );
+
+    // Two directions at the end of the arc: away from the middle of the
+    // circle, and onward the way the arc was heading.
+    final outward = Offset(math.cos(endRadians), math.sin(endRadians));
+    final onward = Offset(-math.sin(endRadians), math.cos(endRadians));
+    final arcEnd = center + outward * radius;
+    final arrowhead = _closedPolygon([
+      arcEnd + onward * 24,
+      arcEnd + outward * 19 - onward * 4,
+      arcEnd - outward * 19 - onward * 4,
+    ]);
+
+    // All the ink goes down before any colour, so the arc and the arrowhead
+    // read as one shape with one outline around it.
+    _strokePath(canvas, arc, width: 30, color: _ink);
+    _strokePath(canvas, arrowhead, width: 20, color: _ink);
+    canvas.drawPath(arrowhead, Paint()..color = _ink);
+    _strokePath(canvas, arc, width: 14, color: _flatColor);
+    _strokePath(canvas, arrowhead, width: 4, color: _flatColor);
+    canvas.drawPath(arrowhead, Paint()..color = _flatColor);
+  }
+
+  void _paintSpeaker(Canvas canvas, {required bool isOn}) {
+    final speaker = _closedPolygon(const [
+      Offset(14, 40),
+      Offset(30, 40),
+      Offset(50, 24),
+      Offset(50, 76),
+      Offset(30, 60),
+      Offset(14, 60),
+    ]);
+    final besideSpeaker = isOn ? _soundWaves() : _mutedCross();
+    _strokePath(canvas, besideSpeaker, width: 22, color: _ink);
+    _paintOutlinedShape(
+      canvas,
+      speaker,
+      Paint()..color = _flatColor,
+      outlineWidth: 8,
+      cornerRounding: 5,
+    );
+    _strokePath(
+      canvas,
+      besideSpeaker,
+      width: 7,
+      color: isOn ? _flatColor : UiColors.tomato,
+    );
+  }
+
+  /// Two arcs to the right of the speaker, one inside the other.
+  static Path _soundWaves() {
+    const center = Offset(52, 50);
+    const startRadians = -0.8;
+    const sweepRadians = 1.6;
+    return Path()
+      ..addArc(
+        Rect.fromCircle(center: center, radius: 18),
+        startRadians,
+        sweepRadians,
+      )
+      ..addArc(
+        Rect.fromCircle(center: center, radius: 33),
+        startRadians,
+        sweepRadians,
+      );
+  }
+
+  static Path _mutedCross() => Path()
+    ..moveTo(66, 39)
+    ..lineTo(88, 61)
+    ..moveTo(88, 39)
+    ..lineTo(66, 61);
+
+  /// Four corner brackets: at the corners of the board for "go fullscreen",
+  /// turned to point at its middle for "leave fullscreen".
+  void _paintFullscreenBrackets(Canvas canvas, {required bool pointOutward}) {
+    // Distances from the middle of the board, the same across and down: to
+    // the elbow of each bracket, and to the ends of its two arms.
+    final elbow = pointOutward ? 30.0 : 14.0;
+    final armEnd = pointOutward ? 10.0 : 34.0;
+    final brackets = Path();
+    // -1 is the left or the top half of the board, 1 the right or bottom.
+    for (final sideX in const [-1.0, 1.0]) {
+      for (final sideY in const [-1.0, 1.0]) {
+        brackets
+          ..moveTo(50 + sideX * elbow, 50 + sideY * armEnd)
+          ..lineTo(50 + sideX * elbow, 50 + sideY * elbow)
+          ..lineTo(50 + sideX * armEnd, 50 + sideY * elbow);
+      }
+    }
+    _paintOutlinedLine(
+      canvas,
+      brackets,
+      widthWithOutline: 23,
+      width: 9,
+      color: _flatColor,
+    );
+  }
+
+  // ---------------------------------------------------------------------
+  // The illustrated glyphs.
+
+  void _paintRock(Canvas canvas, {required bool isSpent}) {
+    const cornersBeforeShrinking = [
       Offset(48, 14),
       Offset(74, 18),
       Offset(90, 44),
@@ -226,239 +435,228 @@ class GlyphPainter extends CustomPainter {
       Offset(14, 36),
       Offset(28, 18),
     ];
-    final path = _poly([
-      for (final p in raw)
-        Offset(50 + (p.dx - 50) * 0.84, 51 + (p.dy - 51) * 0.84),
+    // Pulled in towards the middle, so the thick outline fits on the board.
+    Offset shrink(Offset corner) =>
+        Offset(50 + (corner.dx - 50) * 0.84, 51 + (corner.dy - 51) * 0.84);
+    final rock = _closedPolygon([
+      for (final corner in cornersBeforeShrinking) shrink(corner),
     ]);
-    if (spent) {
+    if (isSpent) {
       // A used rock is just the dent it left behind.
-      _line(canvas, path, 12, _ink.withValues(alpha: 0.20));
-      canvas.drawPath(path, Paint()..color = _ink.withValues(alpha: 0.20));
+      _paintGhost(canvas, rock, edgeWidth: 12, opacity: 0.20);
       return;
     }
-    _blob(canvas, path, Paint()..color = UiColors.rock, outline: 8, round: 8);
-    canvas.save();
-    canvas.clipPath(path);
-    canvas.drawPath(
-      _poly(const [
-        Offset(100, 38),
-        Offset(100, 100),
-        Offset(18, 100),
-        Offset(46, 74),
-        Offset(70, 62),
-      ]),
-      Paint()..color = UiColors.rockShade,
+    _paintOutlinedShape(
+      canvas,
+      rock,
+      Paint()..color = UiColors.rock,
+      outlineWidth: 8,
+      cornerRounding: 8,
     );
+
+    // Two flat facets, cut off at the edge of the rock.
+    canvas.save();
+    canvas.clipPath(rock);
+    final shadedSide = _closedPolygon(const [
+      Offset(100, 38),
+      Offset(100, 100),
+      Offset(18, 100),
+      Offset(46, 74),
+      Offset(70, 62),
+    ]);
+    canvas.drawPath(shadedSide, Paint()..color = UiColors.rockShade);
+    final glint = _closedPolygon(const [
+      Offset(24, 30),
+      Offset(46, 20),
+      Offset(52, 30),
+      Offset(30, 42),
+    ]);
     canvas.drawPath(
-      _poly(const [
-        Offset(24, 30),
-        Offset(46, 20),
-        Offset(52, 30),
-        Offset(30, 42),
-      ]),
+      glint,
       Paint()..color = UiColors.white.withValues(alpha: 0.55),
     );
     canvas.restore();
   }
 
-  void _face(Canvas canvas, {required bool ko}) {
-    final skin = ko ? const Color(0xFFD9CFC2) : const Color(0xFFFFD8A6);
-    final hat = ko ? const Color(0xFF9FA7B0) : UiColors.tomato;
+  void _paintFace(Canvas canvas, {required bool isKnockedOut}) {
+    final skinColor = isKnockedOut
+        ? const Color(0xFFD9CFC2)
+        : const Color(0xFFFFD8A6);
     final head = Path()
       ..addOval(Rect.fromCircle(center: const Offset(50, 60), radius: 29));
-    _blob(canvas, head, Paint()..color = skin, outline: 8, round: 0);
-    // Cheeks.
+    _paintOutlinedShape(
+      canvas,
+      head,
+      Paint()..color = skinColor,
+      outlineWidth: 8,
+      cornerRounding: 0,
+    );
+    final blushOpacity = isKnockedOut ? 0.0 : 0.65;
     final cheek = Paint()
-      ..color = const Color(0xFFFF8B7B).withValues(alpha: ko ? 0.0 : 0.65);
+      ..color = const Color(0xFFFF8B7B).withValues(alpha: blushOpacity);
     canvas.drawCircle(const Offset(29, 70), 6, cheek);
     canvas.drawCircle(const Offset(71, 70), 6, cheek);
-    if (ko) {
-      for (final cx in const [38.0, 62.0]) {
-        final cross = Path()
-          ..moveTo(cx - 5, 58)
-          ..lineTo(cx + 5, 68)
-          ..moveTo(cx + 5, 58)
-          ..lineTo(cx - 5, 68);
-        _line(canvas, cross, 4.5, _ink);
-      }
-      final mouth = Path()
-        ..moveTo(40, 78)
-        ..quadraticBezierTo(45, 73, 50, 78)
-        ..quadraticBezierTo(55, 83, 60, 78);
-      _line(canvas, mouth, 4, _ink);
+    if (isKnockedOut) {
+      _paintCrossedEyesAndWavyMouth(canvas);
     } else {
-      final eye = Paint()..color = _ink;
-      canvas.drawOval(
-        Rect.fromCenter(center: const Offset(38, 62), width: 9, height: 11),
-        eye,
-      );
-      canvas.drawOval(
-        Rect.fromCenter(center: const Offset(62, 62), width: 9, height: 11),
-        eye,
-      );
-      final glint = Paint()..color = UiColors.white;
-      canvas.drawCircle(const Offset(39.5, 60), 2, glint);
-      canvas.drawCircle(const Offset(63.5, 60), 2, glint);
-      final mouth = Path()
-        ..moveTo(42, 73)
-        ..quadraticBezierTo(50, 82, 58, 73);
-      _line(canvas, mouth, 4.5, _ink);
+      _paintBrightEyesAndSmile(canvas);
     }
-    // Cap with a bobble.
+    // The cap goes on last, over the top of the head.
+    _paintBobbleCap(canvas, isFaded: isKnockedOut);
+  }
+
+  void _paintCrossedEyesAndWavyMouth(Canvas canvas) {
+    for (final eyeCenterX in const [38.0, 62.0]) {
+      final cross = Path()
+        ..moveTo(eyeCenterX - 5, 58)
+        ..lineTo(eyeCenterX + 5, 68)
+        ..moveTo(eyeCenterX + 5, 58)
+        ..lineTo(eyeCenterX - 5, 68);
+      _strokePath(canvas, cross, width: 4.5, color: _ink);
+    }
+    final wavyMouth = Path()
+      ..moveTo(40, 78)
+      ..quadraticBezierTo(45, 73, 50, 78)
+      ..quadraticBezierTo(55, 83, 60, 78);
+    _strokePath(canvas, wavyMouth, width: 4, color: _ink);
+  }
+
+  void _paintBrightEyesAndSmile(Canvas canvas) {
+    final eye = Paint()..color = _ink;
+    canvas.drawOval(
+      Rect.fromCenter(center: const Offset(38, 62), width: 9, height: 11),
+      eye,
+    );
+    canvas.drawOval(
+      Rect.fromCenter(center: const Offset(62, 62), width: 9, height: 11),
+      eye,
+    );
+    final glint = Paint()..color = UiColors.white;
+    canvas.drawCircle(const Offset(39.5, 60), 2, glint);
+    canvas.drawCircle(const Offset(63.5, 60), 2, glint);
+    final smile = Path()
+      ..moveTo(42, 73)
+      ..quadraticBezierTo(50, 82, 58, 73);
+    _strokePath(canvas, smile, width: 4.5, color: _ink);
+  }
+
+  /// A cap with a lighter band above its brim and a bobble on top.
+  void _paintBobbleCap(Canvas canvas, {required bool isFaded}) {
+    final capColor = isFaded ? const Color(0xFF9FA7B0) : UiColors.tomato;
     final cap = Path()
       ..moveTo(21, 50)
       ..cubicTo(21, 12, 79, 12, 79, 50)
       ..quadraticBezierTo(50, 38, 21, 50)
       ..close();
-    _blob(canvas, cap, Paint()..color = hat, outline: 7, round: 3);
+    _paintOutlinedShape(
+      canvas,
+      cap,
+      Paint()..color = capColor,
+      outlineWidth: 7,
+      cornerRounding: 3,
+    );
     final band = Path()
       ..moveTo(25, 46)
       ..quadraticBezierTo(50, 35, 75, 46);
-    _line(canvas, band, 4, UiColors.white.withValues(alpha: ko ? 0.25 : 0.45));
-    _blob(
+    _strokePath(
       canvas,
-      Path()..addOval(Rect.fromCircle(center: const Offset(50, 16), radius: 6)),
+      band,
+      width: 4,
+      color: UiColors.white.withValues(alpha: isFaded ? 0.25 : 0.45),
+    );
+    final bobble = Path()
+      ..addOval(Rect.fromCircle(center: const Offset(50, 16), radius: 6));
+    _paintOutlinedShape(
+      canvas,
+      bobble,
       Paint()..color = UiColors.cream,
-      outline: 6,
-      round: 0,
+      outlineWidth: 6,
+      cornerRounding: 0,
     );
   }
 
+  /// A five-pointed star with one point straight up.
   static Path starPath({
-    double cx = 50,
-    double cy = 54,
-    double outer = 35,
-    double inner = 18.5,
+    double centerX = 50,
+    double centerY = 54,
+    double outerRadius = 35,
+    double innerRadius = 18.5,
   }) {
-    final points = <Offset>[];
+    // Ten corners a tenth of a turn apart, starting at the top: the five
+    // points on the outer radius, and between them the five notches on the
+    // inner one.
+    final corners = <Offset>[];
     for (var i = 0; i < 10; i++) {
-      final radius = i.isEven ? outer : inner;
-      final a = -math.pi / 2 + i * math.pi / 5;
-      points.add(Offset(cx + math.cos(a) * radius, cy + math.sin(a) * radius));
+      final radius = i.isEven ? outerRadius : innerRadius;
+      final angle = -math.pi / 2 + i * math.pi / 5;
+      corners.add(
+        Offset(
+          centerX + math.cos(angle) * radius,
+          centerY + math.sin(angle) * radius,
+        ),
+      );
     }
-    return _poly(points);
+    return _closedPolygon(corners);
   }
 
-  void _star(Canvas canvas, {required bool filled}) {
-    final path = starPath();
-    if (!filled) {
-      _line(canvas, path, 24, _ink.withValues(alpha: 0.16));
-      canvas.drawPath(path, Paint()..color = _ink.withValues(alpha: 0.16));
+  void _paintStar(Canvas canvas, {required bool isFilled}) {
+    final star = starPath();
+    if (!isFilled) {
+      _paintGhost(canvas, star, edgeWidth: 24, opacity: 0.16);
       return;
     }
-    final fill = Paint()
+    final goldGradient = Paint()
       ..shader = const LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
         colors: [Color(0xFFFFE76A), UiColors.sun, Color(0xFFFFA91F)],
       ).createShader(const Rect.fromLTWH(0, 10, 100, 85));
-    _blob(canvas, path, fill, outline: 8, round: 8);
+    _paintOutlinedShape(
+      canvas,
+      star,
+      goldGradient,
+      outlineWidth: 8,
+      cornerRounding: 8,
+    );
     final shine = Path()
       ..moveTo(33, 43)
       ..quadraticBezierTo(38, 35, 46, 32);
-    _line(canvas, shine, 5, UiColors.white.withValues(alpha: 0.75));
+    _strokePath(
+      canvas,
+      shine,
+      width: 5,
+      color: UiColors.white.withValues(alpha: 0.75),
+    );
   }
 
-  void _lock(Canvas canvas) {
+  void _paintLock(Canvas canvas) {
     final shackle = Path()
       ..moveTo(32, 50)
       ..lineTo(32, 36)
       ..arcToPoint(const Offset(68, 36), radius: const Radius.circular(18))
       ..lineTo(68, 50);
-    _line(canvas, shackle, 24, _ink);
-    _line(canvas, shackle, 9, const Color(0xFFDCE1E6));
-    _blob(
+    _paintOutlinedLine(
       canvas,
-      Path()
-        ..addRRect(RRect.fromLTRBR(22, 48, 78, 86, const Radius.circular(8))),
-      Paint()..color = color ?? UiColors.sun,
-      outline: 8,
-      round: 6,
+      shackle,
+      widthWithOutline: 24,
+      width: 9,
+      color: const Color(0xFFDCE1E6),
     );
+    final body = Path()
+      ..addRRect(RRect.fromLTRBR(22, 48, 78, 86, const Radius.circular(8)));
+    _paintOutlinedShape(
+      canvas,
+      body,
+      Paint()..color = color ?? UiColors.sun,
+      outlineWidth: 8,
+      cornerRounding: 6,
+    );
+    // The keyhole: a round hole with a slot below it.
     canvas.drawCircle(const Offset(50, 62), 6.5, Paint()..color = _ink);
     canvas.drawRRect(
       RRect.fromLTRBR(46.5, 62, 53.5, 77, const Radius.circular(2)),
       Paint()..color = _ink,
     );
-  }
-
-  void _restart(Canvas canvas) {
-    const center = Offset(50, 54);
-    const radius = 25.0;
-    const start = -10 * math.pi / 180;
-    const sweep = 235 * math.pi / 180;
-    const end = start + sweep;
-    final arc = Path()
-      ..addArc(Rect.fromCircle(center: center, radius: radius), start, sweep);
-    final tip = center + Offset(math.cos(end), math.sin(end)) * radius;
-    final tangent = Offset(-math.sin(end), math.cos(end));
-    final normal = Offset(math.cos(end), math.sin(end));
-    final head = _poly([
-      tip + tangent * 24,
-      tip + normal * 19 - tangent * 4,
-      tip - normal * 19 - tangent * 4,
-    ]);
-    final fill = color ?? UiColors.white;
-    _line(canvas, arc, 30, _ink);
-    _line(canvas, head, 20, _ink);
-    canvas.drawPath(head, Paint()..color = _ink);
-    _line(canvas, arc, 14, fill);
-    _line(canvas, head, 4, fill);
-    canvas.drawPath(head, Paint()..color = fill);
-  }
-
-  void _speaker(Canvas canvas, {required bool on}) {
-    final fill = color ?? UiColors.white;
-    final body = _poly(const [
-      Offset(14, 40),
-      Offset(30, 40),
-      Offset(50, 24),
-      Offset(50, 76),
-      Offset(30, 60),
-      Offset(14, 60),
-    ]);
-    final extra = Path();
-    if (on) {
-      extra
-        ..addArc(
-          Rect.fromCircle(center: const Offset(52, 50), radius: 18),
-          -0.8,
-          1.6,
-        )
-        ..addArc(
-          Rect.fromCircle(center: const Offset(52, 50), radius: 33),
-          -0.8,
-          1.6,
-        );
-    } else {
-      extra
-        ..moveTo(66, 39)
-        ..lineTo(88, 61)
-        ..moveTo(88, 39)
-        ..lineTo(66, 61);
-    }
-    _line(canvas, extra, 22, _ink);
-    _blob(canvas, body, Paint()..color = fill, outline: 8, round: 5);
-    _line(canvas, extra, 7, on ? fill : UiColors.tomato);
-  }
-
-  /// Four corner brackets: at the corners of the board for "go fullscreen",
-  /// turned to point at its middle for "leave fullscreen".
-  void _corners(Canvas canvas, {required bool outward}) {
-    final path = Path();
-    for (final sx in const [-1.0, 1.0]) {
-      for (final sy in const [-1.0, 1.0]) {
-        // The elbow of the bracket and the ends of its two arms.
-        final elbow = outward ? 30.0 : 14.0;
-        final arm = outward ? 10.0 : 34.0;
-        path
-          ..moveTo(50 + sx * elbow, 50 + sy * arm)
-          ..lineTo(50 + sx * elbow, 50 + sy * elbow)
-          ..lineTo(50 + sx * arm, 50 + sy * elbow);
-      }
-    }
-    _line(canvas, path, 23, _ink);
-    _line(canvas, path, 9, color ?? UiColors.white);
   }
 
   @override

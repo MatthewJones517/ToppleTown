@@ -16,8 +16,8 @@ import '../support/level_runner.dart';
 /// One shot of a scripted game.
 class _Shot {
   _Shot({
-    required this.total,
-    required this.settling,
+    required this.totalSeconds,
+    required this.settlingSeconds,
     required this.phase,
     required this.threatAtEnd,
     required this.movingAtEnd,
@@ -25,10 +25,10 @@ class _Shot {
   });
 
   /// Seconds from letting go to the next rock (or the result).
-  final double total;
+  final double totalSeconds;
 
   /// Seconds of that spent waiting after the rock was spent.
-  final double settling;
+  final double settlingSeconds;
   final SimPhase phase;
 
   /// Whether something within reach of a villager was moving at the end.
@@ -53,8 +53,9 @@ bool _anythingMoving(GameSim sim) {
 Future<_Shot> _fire(LevelRunner runner, SlingAim aim) async {
   final sim = runner.sim;
   final start = sim.time;
-  final before = sim.knockouts.length;
-  var spent = -1.0;
+  final knockoutsBefore = sim.knockouts.length;
+  // When the rock stopped flying; below zero until it has.
+  var rockSpentAt = -1.0;
   expect(
     sim.fire(
       Sling.pouchPosition(Sling.defaultRest, aim),
@@ -64,25 +65,30 @@ Future<_Shot> _fire(LevelRunner runner, SlingAim aim) async {
     isTrue,
   );
   await runner.runUntil(() {
-    if (spent < 0 && sim.phase != SimPhase.flying) spent = sim.time;
+    if (rockSpentAt < 0 && sim.phase != SimPhase.flying) {
+      rockSpentAt = sim.time;
+    }
     return sim.phase != SimPhase.flying && sim.phase != SimPhase.settling;
   }, maxSeconds: 40);
   return _Shot(
-    total: sim.time - start,
-    settling: sim.time - spent,
+    totalSeconds: sim.time - start,
+    settlingSeconds: sim.time - rockSpentAt,
     phase: sim.phase,
     threatAtEnd: sim.threatMoving,
     movingAtEnd: _anythingMoving(sim),
-    knockouts: sim.knockouts.length - before,
+    knockouts: sim.knockouts.length - knockoutsBefore,
   );
 }
 
-SlingAim _at(LevelSpec level, int villager, [double pitch = 20]) =>
-    Sling.aimAt(level.villagers[villager].position, pitchDeg: pitch) ??
-    Sling.aimAt(level.villagers[villager].position, pitchDeg: 30) ??
+/// An aim that lands on villager [villagerIndex] of [level], lobbed at
+/// [pitchDeg] if the sling can reach it that way.
+SlingAim _aimAt(LevelSpec level, int villagerIndex, [double pitchDeg = 20]) =>
+    Sling.aimAt(level.villagers[villagerIndex].position, pitchDeg: pitchDeg) ??
+    Sling.aimAt(level.villagers[villagerIndex].position, pitchDeg: 30) ??
     const SlingAim(power: 0.7);
 
-const SlingAim _wide = SlingAim(yawDeg: -30, pitchDeg: 15, power: 0.5);
+/// A shot far off to the left of everything.
+const SlingAim _wideMiss = SlingAim(yawDeg: -30, pitchDeg: 15, power: 0.5);
 
 /// A wall of wooden cubes on the right of the field and one villager,
 /// eleven meters to its left by default.
@@ -115,7 +121,7 @@ LevelSpec _wallLevel({double villagerX = -6, int maxShots = 3}) {
 final SlingAim _atWall = Sling.aimAt(vm.Vector3(5, 1.2, -22), pitchDeg: 8)!;
 
 /// Scripted games on every kind of level: hits, misses, wins and losses.
-Map<String, (LevelSpec Function(), List<List<SlingAim>>)> _games() {
+Map<String, (LevelSpec Function(), List<List<SlingAim>>)> _scriptedGames() {
   final meadow = Levels.testMeadow();
   final cliff = Levels.testCliff();
   final tnt = Levels.testTnt();
@@ -130,7 +136,12 @@ Map<String, (LevelSpec Function(), List<List<SlingAim>>)> _games() {
           SlingAim(yawDeg: 11, pitchDeg: 14, power: 0.6),
           SlingAim(yawDeg: -12, pitchDeg: 14, power: 0.55),
         ],
-        [_at(meadow, 1), _at(meadow, 2), _at(meadow, 3), _at(meadow, 0)],
+        [
+          _aimAt(meadow, 1),
+          _aimAt(meadow, 2),
+          _aimAt(meadow, 3),
+          _aimAt(meadow, 0),
+        ],
         const [
           SlingAim(yawDeg: 3, pitchDeg: 30, power: 0.5),
           SlingAim(yawDeg: -3, pitchDeg: 25, power: 0.55),
@@ -143,13 +154,18 @@ Map<String, (LevelSpec Function(), List<List<SlingAim>>)> _games() {
     'cliff': (
       Levels.testCliff,
       [
-        [_at(cliff, 0), _at(cliff, 2), _at(cliff, 3), _at(cliff, 1)],
         [
-          _at(cliff, 1),
-          _at(cliff, 1, 30),
-          _at(cliff, 0, 12),
-          _at(cliff, 3, 12),
-          _at(cliff, 2, 12),
+          _aimAt(cliff, 0),
+          _aimAt(cliff, 2),
+          _aimAt(cliff, 3),
+          _aimAt(cliff, 1),
+        ],
+        [
+          _aimAt(cliff, 1),
+          _aimAt(cliff, 1, 30),
+          _aimAt(cliff, 0, 12),
+          _aimAt(cliff, 3, 12),
+          _aimAt(cliff, 2, 12),
         ],
         const [
           SlingAim(yawDeg: 0, pitchDeg: 20, power: 0.62),
@@ -163,8 +179,8 @@ Map<String, (LevelSpec Function(), List<List<SlingAim>>)> _games() {
     'tnt': (
       Levels.testTnt,
       [
-        [_at(tnt, 0, 10), _at(tnt, 2, 10), _at(tnt, 1, 10)],
-        [_at(tnt, 2, 10), _at(tnt, 0, 25), _at(tnt, 1, 10)],
+        [_aimAt(tnt, 0, 10), _aimAt(tnt, 2, 10), _aimAt(tnt, 1, 10)],
+        [_aimAt(tnt, 2, 10), _aimAt(tnt, 0, 25), _aimAt(tnt, 1, 10)],
       ],
     ),
     'stress': (
@@ -186,19 +202,19 @@ Map<String, (LevelSpec Function(), List<List<SlingAim>>)> _games() {
       CameraFixtures.keep,
       [
         [
-          _at(keep, 1),
-          _at(keep, 0, 30),
-          _at(keep, 2),
-          _at(keep, 3),
-          _at(keep, 0, 35),
-          _at(keep, 1, 12),
+          _aimAt(keep, 1),
+          _aimAt(keep, 0, 30),
+          _aimAt(keep, 2),
+          _aimAt(keep, 3),
+          _aimAt(keep, 0, 35),
+          _aimAt(keep, 1, 12),
         ],
       ],
     ),
     'far': (
       CameraFixtures.far,
       [
-        [for (var i = 0; i < 7; i++) _at(far, i % 5, i < 5 ? 20 : 30)],
+        [for (var i = 0; i < 7; i++) _aimAt(far, i % 5, i < 5 ? 20 : 30)],
       ],
     ),
   };
@@ -210,41 +226,38 @@ void main() {
       'a miss hands the slingshot back as soon as the rock is gone',
       () async {
         final runner = await LevelRunner.load(_wallLevel());
-        final shot = await _fire(runner, _wide);
+        final shot = await _fire(runner, _wideMiss);
         expect(shot.phase, SimPhase.ready);
         expect(shot.knockouts, 0);
         // The rock's short rest and the least settle, with some slack.
         expect(
-          shot.settling,
+          shot.settlingSeconds,
           lessThan(Tuning.rockLinger + Tuning.settleMinTime + 0.6),
         );
         runner.dispose();
       },
     );
 
-    test(
-      'debris far from every villager does not hold up the next rock',
-      () async {
-        final runner = await LevelRunner.load(_wallLevel());
-        final shot = await _fire(runner, _atWall);
-        expect(shot.phase, SimPhase.ready);
-        expect(shot.knockouts, 0);
-        expect(shot.threatAtEnd, isFalse);
-        expect(
-          shot.movingAtEnd,
-          isTrue,
-          reason:
-              'the wall should still be tumbling when the next rock is '
-              'offered (settled for ${shot.settling.toStringAsFixed(2)} s)',
-        );
-        expect(shot.settling, lessThan(Tuning.settleReloadMaxTime));
-        // What falls after the hand-back still happens: the cubes come to
-        // rest and nothing has hurt the villager, who was never in reach.
-        await runner.runUntil(() => !_anythingMoving(runner.sim));
-        expect(runner.sim.standingCount, 1);
-        runner.dispose();
-      },
-    );
+    test('debris far from every villager does not hold up the next rock', () async {
+      final runner = await LevelRunner.load(_wallLevel());
+      final shot = await _fire(runner, _atWall);
+      expect(shot.phase, SimPhase.ready);
+      expect(shot.knockouts, 0);
+      expect(shot.threatAtEnd, isFalse);
+      expect(
+        shot.movingAtEnd,
+        isTrue,
+        reason:
+            'the wall should still be tumbling when the next rock is '
+            'offered (settled for ${shot.settlingSeconds.toStringAsFixed(2)} s)',
+      );
+      expect(shot.settlingSeconds, lessThan(Tuning.settleReloadMaxTime));
+      // What falls after the hand-back still happens: the cubes come to
+      // rest and nothing has hurt the villager, who was never in reach.
+      await runner.runUntil(() => !_anythingMoving(runner.sim));
+      expect(runner.sim.standingCount, 1);
+      runner.dispose();
+    });
 
     test('debris next to a villager does', () async {
       // The same wall with the villager standing at its foot.
@@ -259,7 +272,7 @@ void main() {
       expect(other.phase, SimPhase.ready);
       expect(other.knockouts, 0);
       // At the cap the rock comes back whatever is still moving.
-      if (shot.settling < Tuning.settleReloadMaxTime) {
+      if (shot.settlingSeconds < Tuning.settleReloadMaxTime) {
         expect(shot.threatAtEnd, isFalse);
       }
       // Slower to come back than the same shot with the villager away. The
@@ -267,10 +280,10 @@ void main() {
       // rock's own tumble differs between the two), so that is compared
       // too, by more than the timers' rounding.
       expect(
-        shot.settling,
-        greaterThan(other.settling + Tuning.settleCheckInterval),
+        shot.settlingSeconds,
+        greaterThan(other.settlingSeconds + Tuning.settleCheckInterval),
       );
-      expect(shot.total, greaterThan(other.total));
+      expect(shot.totalSeconds, greaterThan(other.totalSeconds));
       runner.dispose();
       away.dispose();
     });
@@ -287,68 +300,67 @@ void main() {
 
       final early = await LevelRunner.load(_wallLevel());
       final first = await _fire(early, _atWall);
-      expect(last.total, greaterThan(first.total));
+      expect(last.totalSeconds, greaterThan(first.totalSeconds));
       runner.dispose();
       early.dispose();
     });
   });
 
   group('scripted games', () {
-    for (final MapEntry(key: name, value: (make, games)) in _games().entries) {
-      for (var g = 0; g < games.length; g++) {
-        test(
-          '$name game ${g + 1}: never hurried into a wrong result',
-          () async {
-            final runner = await LevelRunner.load(make());
-            final sim = runner.sim;
-            for (final aim in games[g]) {
-              if (sim.phase != SimPhase.ready) break;
-              final shot = await _fire(runner, aim);
-              final what =
-                  '$name game ${g + 1} shot ${sim.shotsUsed}: '
-                  '${shot.total.toStringAsFixed(2)} s, settled '
-                  '${shot.settling.toStringAsFixed(2)} s, ${shot.phase.name}';
-              switch (shot.phase) {
-                case SimPhase.ready:
-                  // Handed back because it was safe, or at the cap.
-                  expect(
-                    shot.settling,
-                    lessThanOrEqualTo(Tuning.settleReloadMaxTime + 0.05),
-                    reason: what,
-                  );
-                  if (shot.settling < Tuning.settleReloadMaxTime) {
-                    expect(shot.threatAtEnd, isFalse, reason: what);
-                  }
-                case SimPhase.lost:
-                  // Called only once nothing could change it.
+    for (final MapEntry(key: name, value: (makeLevel, games))
+        in _scriptedGames().entries) {
+      for (var gameIndex = 0; gameIndex < games.length; gameIndex++) {
+        test('$name game ${gameIndex + 1}: never hurried into a wrong result', () async {
+          final runner = await LevelRunner.load(makeLevel());
+          final sim = runner.sim;
+          for (final aim in games[gameIndex]) {
+            if (sim.phase != SimPhase.ready) break;
+            final shot = await _fire(runner, aim);
+            final what =
+                '$name game ${gameIndex + 1} shot ${sim.shotsUsed}: '
+                '${shot.totalSeconds.toStringAsFixed(2)} s, settled '
+                '${shot.settlingSeconds.toStringAsFixed(2)} s, ${shot.phase.name}';
+            switch (shot.phase) {
+              case SimPhase.ready:
+                // Handed back because it was safe, or at the cap.
+                expect(
+                  shot.settlingSeconds,
+                  lessThanOrEqualTo(Tuning.settleReloadMaxTime + 0.05),
+                  reason: what,
+                );
+                if (shot.settlingSeconds < Tuning.settleReloadMaxTime) {
                   expect(shot.threatAtEnd, isFalse, reason: what);
-                  if (shot.settling < Tuning.settleMaxTime) {
-                    expect(shot.movingAtEnd, isFalse, reason: what);
-                  }
-                  final standing = [
-                    for (final v in sim.villagers)
-                      if (v.isStanding) (v, vm.Vector3.copy(v.position)),
-                  ];
-                  expect(standing, isNotEmpty, reason: what);
-                  await runner.advance(6);
-                  for (final (villager, was) in standing) {
-                    expect(
-                      villager.position.distanceTo(was),
-                      lessThan(0.15),
-                      reason:
-                          '$what: ${villager.spec.kind.name} was still '
-                          'going over when the level was called lost',
-                    );
-                  }
-                case SimPhase.won:
-                  expect(sim.villagersRemaining, 0, reason: what);
-                default:
-                  fail('$what: unexpected phase');
-              }
+                }
+              case SimPhase.lost:
+                // Called only once nothing could change it.
+                expect(shot.threatAtEnd, isFalse, reason: what);
+                if (shot.settlingSeconds < Tuning.settleMaxTime) {
+                  expect(shot.movingAtEnd, isFalse, reason: what);
+                }
+                final standing = [
+                  for (final villager in sim.villagers)
+                    if (villager.isStanding)
+                      (villager, vm.Vector3.copy(villager.position)),
+                ];
+                expect(standing, isNotEmpty, reason: what);
+                await runner.advance(6);
+                for (final (villager, positionAtResult) in standing) {
+                  expect(
+                    villager.position.distanceTo(positionAtResult),
+                    lessThan(0.15),
+                    reason:
+                        '$what: ${villager.spec.kind.name} was still '
+                        'going over when the level was called lost',
+                  );
+                }
+              case SimPhase.won:
+                expect(sim.villagersRemaining, 0, reason: what);
+              default:
+                fail('$what: unexpected phase');
             }
-            runner.dispose();
-          },
-        );
+          }
+          runner.dispose();
+        });
       }
     }
   });

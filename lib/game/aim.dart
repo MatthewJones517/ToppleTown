@@ -8,6 +8,7 @@ import 'dart:math' as math;
 import 'package:vector_math/vector_math.dart' as vm;
 
 import 'contract/catalog.dart';
+import 'contract/level_spec.dart';
 import 'game_sim.dart';
 import 'tuning.dart';
 
@@ -23,26 +24,27 @@ import 'tuning.dart';
 abstract final class PullRule {
   /// The screen height (y, growing downward) the pull is measured from.
   static double anchorY(double pressY, double viewHeight) {
-    final lowest =
+    final topOfLastSliver =
         viewHeight * (1 - Tuning.pullEdgeFraction - Tuning.pullMinFraction);
-    return math.min(pressY, lowest);
+    return math.min(pressY, topOfLastSliver);
   }
 
   /// Pointer travel below [anchorY] that gives full power.
   static double fullDistance(double pressY, double viewHeight) {
-    final room =
+    final roomBelowAnchor =
         viewHeight * (1 - Tuning.pullEdgeFraction) -
         anchorY(pressY, viewHeight);
-    return math.min(viewHeight * Tuning.pullFullFraction, room);
+    return math.min(viewHeight * Tuning.pullFullFraction, roomBelowAnchor);
   }
 
   /// The pull, 0 to 1, with the pointer at [pointerY] after a press at
   /// [pressY]. Dragging up past the press is no pull.
   static double power(double pressY, double pointerY, double viewHeight) {
     if (viewHeight <= 0) return 0;
-    final full = fullDistance(pressY, viewHeight);
-    if (full <= 0) return 0;
-    return ((pointerY - anchorY(pressY, viewHeight)) / full).clamp(0.0, 1.0);
+    final fullPull = fullDistance(pressY, viewHeight);
+    if (fullPull <= 0) return 0;
+    final pulled = pointerY - anchorY(pressY, viewHeight);
+    return (pulled / fullPull).clamp(0.0, 1.0);
   }
 
   /// Where the pointer has to be for [power] after a press at [pressY]
@@ -54,15 +56,27 @@ abstract final class PullRule {
 
 /// Distances along a ray to the shapes the game is made of. The ray starts
 /// at (ox, oy, oz) and runs along the unit vector (dx, dy, dz); a miss is
-/// [double.infinity]. Transforms are column-major 4x4 storage holding a
-/// rotation and a translation, as the scene keeps them.
+/// [double.infinity]. It is all done on plain numbers so that a pick
+/// allocates nothing.
+///
+/// A transform is the column-major 4x4 storage of a rotation and a
+/// translation, as the scene keeps them: entries 0 to 2, 4 to 6 and 8 to
+/// 10 are the directions of the shape's own X, Y and Z axes, and entries
+/// 12 to 14 are where its center is.
 abstract final class RayMath {
-  /// A box of half sizes [hx], [hy], [hz] placed by [m].
+  /// A ray whose direction has less than this along an axis counts as
+  /// running across it (parallel to the faces that axis goes through).
+  static const double _parallelTolerance = 1e-9;
+
+  /// The same for a squared length.
+  static const double _parallelToleranceSquared = 1e-12;
+
+  /// A box of half sizes [halfX], [halfY], [halfZ] placed by [transform].
   static double box(
-    List<double> m,
-    double hx,
-    double hy,
-    double hz,
+    List<double> transform,
+    double halfX,
+    double halfY,
+    double halfZ,
     double ox,
     double oy,
     double oz,
@@ -70,30 +84,42 @@ abstract final class RayMath {
     double dy,
     double dz,
   ) {
-    final px = ox - m[12], py = oy - m[13], pz = oz - m[14];
-    var near = 0.0;
-    var far = double.infinity;
+    // The ray's origin as seen from the center of the box.
+    final px = ox - transform[12];
+    final py = oy - transform[13];
+    final pz = oz - transform[14];
+    // The box is where three slabs cross, one for each pair of faces. The
+    // ray is inside it from the last slab it enters to the first it leaves.
+    var entry = 0.0;
+    var exit = double.infinity;
     for (var axis = 0; axis < 3; axis++) {
-      final c = axis * 4;
-      final o = px * m[c] + py * m[c + 1] + pz * m[c + 2];
-      final d = dx * m[c] + dy * m[c + 1] + dz * m[c + 2];
-      final half = axis == 0 ? hx : (axis == 1 ? hy : hz);
-      if (d.abs() < 1e-9) {
-        if (o.abs() > half) return double.infinity;
+      final column = axis * 4;
+      final originAlongAxis =
+          px * transform[column] +
+          py * transform[column + 1] +
+          pz * transform[column + 2];
+      final directionAlongAxis =
+          dx * transform[column] +
+          dy * transform[column + 1] +
+          dz * transform[column + 2];
+      final half = axis == 0 ? halfX : (axis == 1 ? halfY : halfZ);
+      if (directionAlongAxis.abs() < _parallelTolerance) {
+        // Running along the slab: inside it all the way, or never.
+        if (originAlongAxis.abs() > half) return double.infinity;
         continue;
       }
-      var a = (-half - o) / d;
-      var b = (half - o) / d;
-      if (a > b) {
-        final swap = a;
-        a = b;
-        b = swap;
+      var slabEntry = (-half - originAlongAxis) / directionAlongAxis;
+      var slabExit = (half - originAlongAxis) / directionAlongAxis;
+      if (slabEntry > slabExit) {
+        final swap = slabEntry;
+        slabEntry = slabExit;
+        slabExit = swap;
       }
-      if (a > near) near = a;
-      if (b < far) far = b;
-      if (near > far) return double.infinity;
+      if (slabEntry > entry) entry = slabEntry;
+      if (slabExit < exit) exit = slabExit;
+      if (entry > exit) return double.infinity;
     }
-    return near;
+    return entry;
   }
 
   /// A sphere of [radius] at (cx, cy, cz).
@@ -109,19 +135,26 @@ abstract final class RayMath {
     double dy,
     double dz,
   ) {
-    final px = ox - cx, py = oy - cy, pz = oz - cz;
+    final px = ox - cx;
+    final py = oy - cy;
+    final pz = oz - cz;
+    // The ray is on the sphere where t * t + 2 * b * t + c = 0.
     final b = px * dx + py * dy + pz * dz;
     final c = px * px + py * py + pz * pz - radius * radius;
-    final under = b * b - c;
-    if (under < 0) return double.infinity;
-    final t = -b - math.sqrt(under);
-    return t >= 0 ? t : (c <= 0 ? 0 : double.infinity);
+    final discriminant = b * b - c;
+    if (discriminant < 0) return double.infinity;
+    final nearCrossing = -b - math.sqrt(discriminant);
+    if (nearCrossing >= 0) return nearCrossing;
+    // The near crossing is behind the origin: a ray that starts inside the
+    // sphere hits it at once, one that starts past it never does.
+    final startsInside = c <= 0;
+    return startsInside ? 0 : double.infinity;
   }
 
   /// A capsule of [radius] around the segment that runs [halfHeight] each
-  /// way along the local Y axis of [m].
+  /// way along the local Y axis of [transform].
   static double capsule(
-    List<double> m,
+    List<double> transform,
     double radius,
     double halfHeight,
     double ox,
@@ -131,29 +164,46 @@ abstract final class RayMath {
     double dy,
     double dz,
   ) {
-    final ax = m[4], ay = m[5], az = m[6];
-    final px = ox - m[12], py = oy - m[13], pz = oz - m[14];
-    final along = dx * ax + dy * ay + dz * az;
-    final start = px * ax + py * ay + pz * az;
-    // The side: the ray with its part along the axis taken out.
-    final rx = dx - along * ax, ry = dy - along * ay, rz = dz - along * az;
-    final qx = px - start * ax, qy = py - start * ay, qz = pz - start * az;
-    final a = rx * rx + ry * ry + rz * rz;
-    var best = double.infinity;
-    if (a > 1e-12) {
-      final b = qx * rx + qy * ry + qz * rz;
-      final c = qx * qx + qy * qy + qz * qz - radius * radius;
-      final under = b * b - a * c;
-      if (under >= 0) {
-        final t = (-b - math.sqrt(under)) / a;
-        if (t >= 0 && (start + along * t).abs() <= halfHeight) best = t;
+    final axisX = transform[4];
+    final axisY = transform[5];
+    final axisZ = transform[6];
+    final px = ox - transform[12];
+    final py = oy - transform[13];
+    final pz = oz - transform[14];
+    final directionAlongAxis = dx * axisX + dy * axisY + dz * axisZ;
+    final originAlongAxis = px * axisX + py * axisY + pz * axisZ;
+    // The side: the ray with its part along the axis taken out, against a
+    // circle of the capsule's radius.
+    final acrossDx = dx - directionAlongAxis * axisX;
+    final acrossDy = dy - directionAlongAxis * axisY;
+    final acrossDz = dz - directionAlongAxis * axisZ;
+    final acrossPx = px - originAlongAxis * axisX;
+    final acrossPy = py - originAlongAxis * axisY;
+    final acrossPz = pz - originAlongAxis * axisZ;
+    // The ray is on the side where a * t * t + 2 * b * t + c = 0.
+    final a = acrossDx * acrossDx + acrossDy * acrossDy + acrossDz * acrossDz;
+    var nearest = double.infinity;
+    if (a > _parallelToleranceSquared) {
+      final b = acrossPx * acrossDx + acrossPy * acrossDy + acrossPz * acrossDz;
+      final c =
+          acrossPx * acrossPx +
+          acrossPy * acrossPy +
+          acrossPz * acrossPz -
+          radius * radius;
+      final discriminant = b * b - a * c;
+      if (discriminant >= 0) {
+        final t = (-b - math.sqrt(discriminant)) / a;
+        final isBetweenTheEnds =
+            (originAlongAxis + directionAlongAxis * t).abs() <= halfHeight;
+        if (t >= 0 && isBetweenTheEnds) nearest = t;
       }
     }
+    // The two round ends.
     for (final end in const [-1.0, 1.0]) {
       final t = sphere(
-        m[12] + ax * halfHeight * end,
-        m[13] + ay * halfHeight * end,
-        m[14] + az * halfHeight * end,
+        transform[12] + axisX * halfHeight * end,
+        transform[13] + axisY * halfHeight * end,
+        transform[14] + axisZ * halfHeight * end,
         radius,
         ox,
         oy,
@@ -162,9 +212,9 @@ abstract final class RayMath {
         dy,
         dz,
       );
-      if (t < best) best = t;
+      if (t < nearest) nearest = t;
     }
-    return best;
+    return nearest;
   }
 
   /// An upright drum: its flat top of [radius] is centered on (cx, topY,
@@ -182,36 +232,40 @@ abstract final class RayMath {
     double dy,
     double dz,
   ) {
-    var best = double.infinity;
-    // The top.
-    if (dy < -1e-9 && oy > topY) {
+    var nearest = double.infinity;
+    // The top, for a ray coming down onto it from above.
+    if (dy < -_parallelTolerance && oy > topY) {
       final t = (topY - oy) / dy;
-      final x = ox + dx * t - cx, z = oz + dz * t - cz;
-      if (x * x + z * z <= radius * radius) best = t;
+      final x = ox + dx * t - cx;
+      final z = oz + dz * t - cz;
+      if (x * x + z * z <= radius * radius) nearest = t;
     }
-    // The side.
-    final px = ox - cx, pz = oz - cz;
+    // The side: seen from above, the ray against a circle.
+    final px = ox - cx;
+    final pz = oz - cz;
     final a = dx * dx + dz * dz;
-    if (a > 1e-12) {
+    if (a > _parallelToleranceSquared) {
       final b = px * dx + pz * dz;
       final c = px * px + pz * pz - radius * radius;
-      final under = b * b - a * c;
-      if (under >= 0) {
-        final t = (-b - math.sqrt(under)) / a;
+      final discriminant = b * b - a * c;
+      if (discriminant >= 0) {
+        final t = (-b - math.sqrt(discriminant)) / a;
         final y = oy + dy * t;
-        if (t >= 0 && t < best && y <= topY && y >= topY - depth) best = t;
+        if (t >= 0 && t < nearest && y <= topY && y >= topY - depth) {
+          nearest = t;
+        }
       }
     }
-    return best;
+    return nearest;
   }
 
   /// How close the ray passes to the segment that runs [halfHeight] each
-  /// way along the local Y axis of [m]. Puts the nearest point of the
-  /// segment into [onSegment] and returns the distance along the ray of
+  /// way along the local Y axis of [transform]. Puts the nearest point of
+  /// the segment into [onSegment] and returns the distance along the ray of
   /// the ray's nearest point (the miss distance is from there to
   /// [onSegment]).
   static double nearestToAxis(
-    List<double> m,
+    List<double> transform,
     double halfHeight,
     double ox,
     double oy,
@@ -221,18 +275,30 @@ abstract final class RayMath {
     double dz,
     vm.Vector3 onSegment,
   ) {
-    final ax = m[4], ay = m[5], az = m[6];
-    final px = ox - m[12], py = oy - m[13], pz = oz - m[14];
-    final along = dx * ax + dy * ay + dz * az;
-    final start = px * ax + py * ay + pz * az;
-    final toward = -(px * dx + py * dy + pz * dz);
-    final den = 1 - along * along;
+    final axisX = transform[4];
+    final axisY = transform[5];
+    final axisZ = transform[6];
+    final px = ox - transform[12];
+    final py = oy - transform[13];
+    final pz = oz - transform[14];
+    final directionAlongAxis = dx * axisX + dy * axisY + dz * axisZ;
+    final originAlongAxis = px * axisX + py * axisY + pz * axisZ;
+    // How far along the ray the middle of the segment is.
+    final centerAlongRay = -(px * dx + py * dy + pz * dz);
+    final denominator = 1 - directionAlongAxis * directionAlongAxis;
     // Parameters of the nearest points on the two lines, then the one on
     // the axis is clamped to the segment and the ray's is redone for it.
-    var s = den < 1e-9 ? 0.0 : (start - along * -toward) / den;
-    s = s.clamp(-halfHeight, halfHeight);
-    onSegment.setValues(m[12] + ax * s, m[13] + ay * s, m[14] + az * s);
-    return math.max(0, toward + along * s);
+    var alongAxis = denominator < _parallelTolerance
+        ? 0.0
+        : (originAlongAxis - directionAlongAxis * -centerAlongRay) /
+              denominator;
+    alongAxis = alongAxis.clamp(-halfHeight, halfHeight);
+    onSegment.setValues(
+      transform[12] + axisX * alongAxis,
+      transform[13] + axisY * alongAxis,
+      transform[14] + axisZ * alongAxis,
+    );
+    return math.max(0, centerAlongRay + directionAlongAxis * alongAxis);
   }
 }
 
@@ -248,13 +314,43 @@ class AimPicker {
   final vm.Vector3 point = vm.Vector3.zero();
   AimPickKind kind = AimPickKind.nothing;
 
-  /// Villager that was picked, or -1.
-  int villager = -1;
+  /// Villager that was picked (an index into [GameSim.villagers]), or -1.
+  int villagerIndex = -1;
 
-  final vm.Vector3 _near = vm.Vector3.zero();
-  final vm.Vector3 _picked = vm.Vector3.zero();
+  // The pick in the making. These only become [point], [kind] and
+  // [villagerIndex] when the pick turns out to be a place to aim at. They are
+  // fields, not locals, so that the steps of [pick] can share them without
+  // allocating.
+  final vm.Vector3 _candidatePoint = vm.Vector3.zero();
+  AimPickKind _candidateKind = AimPickKind.nothing;
+  int _candidateVillager = -1;
 
-  static const double _capsuleHalf = villagerHeight / 2 - villagerRadius;
+  /// Distance along the ray to the nearest thing it hits.
+  double _hitDistance = double.infinity;
+
+  /// True when that nearest thing is the flat top of a cliff.
+  bool _isHitOnCliffTop = false;
+
+  /// Scratch for the point of a villager's axis nearest the ray.
+  final vm.Vector3 _nearestOnVillagerAxis = vm.Vector3.zero();
+
+  static const double _villagerAxisHalfLength =
+      villagerHeight / 2 - villagerRadius;
+
+  /// A press that just misses a villager counts as a press on it only when
+  /// the villager is at least this far in front of whatever the ray hits.
+  static const double _nearMissClearance = 0.2;
+
+  /// How close to a cliff's top surface a hit has to be to count as on it.
+  static const double _cliffTopTolerance = 1e-4;
+
+  /// A ray whose direction has less than this of its length going the
+  /// needed way (down to the ground, in toward the plane) never arrives.
+  static const double _parallelTolerance = 1e-6;
+
+  /// The slingshot counts as standing on the level's focus when it is
+  /// closer to it than this.
+  static const double _coincidentDistance = 1e-6;
 
   /// Casts the ray from [origin] along [direction] (unit length) at [sim]'s
   /// level. [rest] is where the pouch rests. Returns false, leaving [point]
@@ -266,82 +362,133 @@ class AimPicker {
     vm.Vector3 origin,
     vm.Vector3 direction,
   ) {
-    final spec = sim.level;
-    if (spec == null) return false;
-    final ox = origin.x, oy = origin.y, oz = origin.z;
-    final dx = direction.x, dy = direction.y, dz = direction.z;
-    var best = double.infinity;
-    var found = AimPickKind.nothing;
-    var who = -1;
-    var top = false;
+    final level = sim.level;
+    if (level == null) return false;
+    _candidateKind = AimPickKind.nothing;
+    _candidateVillager = -1;
+    _hitDistance = double.infinity;
+    _isHitOnCliffTop = false;
 
-    final blocks = sim.blocks;
+    _hitNearestBlock(sim.blocks, origin, direction);
+    _hitNearestCliff(level.statics, origin, direction);
+    if (_candidateKind != AimPickKind.nothing) {
+      _putCandidateWhereRayHit(origin, direction);
+    }
+    _pickVillager(sim.villagers, origin, direction);
+    if (_candidateKind == AimPickKind.nothing) {
+      _pickGround(level, origin, direction);
+    }
+    if (_candidateKind == AimPickKind.nothing) {
+      final isFacingStructure = _pickAirOverFocus(
+        level,
+        rest,
+        origin,
+        direction,
+      );
+      if (!isFacingStructure) return false;
+    }
+
+    if (rest.z - _candidatePoint.z < Tuning.aimMinRange) return false;
+    point.setFrom(_candidatePoint);
+    kind = _candidateKind;
+    villagerIndex = _candidateKind == AimPickKind.villager
+        ? _candidateVillager
+        : -1;
+    return true;
+  }
+
+  void _hitNearestBlock(
+    List<SimBlock> blocks,
+    vm.Vector3 origin,
+    vm.Vector3 direction,
+  ) {
     for (var i = 0; i < blocks.length; i++) {
       final block = blocks[i];
       if (!block.alive) continue;
-      final kind = block.kind;
-      final t = RayMath.box(
+      final blockKind = block.kind;
+      final distance = RayMath.box(
         block.node.localTransform.storage,
-        kind.width / 2,
-        kind.height / 2,
-        kind.depth / 2,
-        ox,
-        oy,
-        oz,
-        dx,
-        dy,
-        dz,
+        blockKind.width / 2,
+        blockKind.height / 2,
+        blockKind.depth / 2,
+        origin.x,
+        origin.y,
+        origin.z,
+        direction.x,
+        direction.y,
+        direction.z,
       );
-      if (t < best) {
-        best = t;
-        found = AimPickKind.block;
+      if (distance < _hitDistance) {
+        _hitDistance = distance;
+        _candidateKind = AimPickKind.block;
       }
     }
-    for (final static in spec.statics) {
+  }
+
+  void _hitNearestCliff(
+    List<StaticSpec> statics,
+    vm.Vector3 origin,
+    vm.Vector3 direction,
+  ) {
+    for (final static in statics) {
       switch (static.kind) {
         case StaticKind.platformCliff:
-          final at = static.position;
-          final t = RayMath.drum(
-            at.x,
-            at.y,
-            at.z,
+          final top = static.position;
+          final distance = RayMath.drum(
+            top.x,
+            top.y,
+            top.z,
             platformCliffRadius,
             platformCliffDepth,
-            ox,
-            oy,
-            oz,
-            dx,
-            dy,
-            dz,
+            origin.x,
+            origin.y,
+            origin.z,
+            direction.x,
+            direction.y,
+            direction.z,
           );
-          if (t < best) {
-            best = t;
-            found = AimPickKind.cliff;
-            top = (oy + dy * t - at.y).abs() < 1e-4;
+          if (distance < _hitDistance) {
+            _hitDistance = distance;
+            _candidateKind = AimPickKind.cliff;
+            final hitY = origin.y + direction.y * distance;
+            _isHitOnCliffTop = (hitY - top.y).abs() < _cliffTopTolerance;
           }
       }
     }
-    final p = _picked;
-    if (found != AimPickKind.nothing) {
-      p.setValues(ox + dx * best, oy + dy * best, oz + dz * best);
-      // On the flat top of a cliff the rock comes to rest with its middle
-      // a radius up.
-      if (found == AimPickKind.cliff && top) p.y += rockRadius;
-    }
+  }
 
-    // Villagers, with some slack: a press that just misses a standing one,
-    // with nothing in front of it, is a press on it.
-    final villagers = sim.villagers;
-    var direct = false;
-    var nearestMiss = double.infinity;
+  void _putCandidateWhereRayHit(vm.Vector3 origin, vm.Vector3 direction) {
+    _candidatePoint.setValues(
+      origin.x + direction.x * _hitDistance,
+      origin.y + direction.y * _hitDistance,
+      origin.z + direction.z * _hitDistance,
+    );
+    // On the flat top of a cliff the rock comes to rest with its middle
+    // a radius up.
+    if (_candidateKind == AimPickKind.cliff && _isHitOnCliffTop) {
+      _candidatePoint.y += rockRadius;
+    }
+  }
+
+  /// Villagers, with some slack: a press that just misses a standing one,
+  /// with nothing in front of it, is a press on it.
+  void _pickVillager(
+    List<SimVillager> villagers,
+    vm.Vector3 origin,
+    vm.Vector3 direction,
+  ) {
+    final ox = origin.x, oy = origin.y, oz = origin.z;
+    final dx = direction.x, dy = direction.y, dz = direction.z;
+    var hasDirectHit = false;
+    var smallestMiss = double.infinity;
     for (var i = 0; i < villagers.length; i++) {
-      final villager = villagers[i];
-      if (villager.state == VillagerState.gone) continue;
-      final m = villager.node.localTransform.storage;
-      final hit = RayMath.capsule(
-        m,
+      final candidate = villagers[i];
+      if (candidate.state == VillagerState.gone) continue;
+      final transform = candidate.node.localTransform.storage;
+      final directHitDistance = RayMath.capsule(
+        transform,
         villagerRadius,
-        _capsuleHalf,
+        _villagerAxisHalfLength,
         ox,
         oy,
         oz,
@@ -349,78 +496,93 @@ class AimPicker {
         dy,
         dz,
       );
-      final along = RayMath.nearestToAxis(
-        m,
-        _capsuleHalf,
+      final nearestAlongRay = RayMath.nearestToAxis(
+        transform,
+        _villagerAxisHalfLength,
         ox,
         oy,
         oz,
         dx,
         dy,
         dz,
-        _near,
+        _nearestOnVillagerAxis,
       );
-      if (hit.isFinite) {
-        if (hit >= best) continue;
-        best = hit;
-        direct = true;
+      if (directHitDistance.isFinite) {
+        if (directHitDistance >= _hitDistance) continue;
+        _hitDistance = directHitDistance;
+        hasDirectHit = true;
       } else {
-        if (direct || !villager.isStanding) continue;
-        final mx = ox + dx * along - _near.x;
-        final my = oy + dy * along - _near.y;
-        final mz = oz + dz * along - _near.z;
-        final miss = math.sqrt(mx * mx + my * my + mz * mz);
+        // A near miss never beats a direct hit, and only a villager that
+        // is still standing gets the slack.
+        if (hasDirectHit || !candidate.isStanding) continue;
+        final missX = ox + dx * nearestAlongRay - _nearestOnVillagerAxis.x;
+        final missY = oy + dy * nearestAlongRay - _nearestOnVillagerAxis.y;
+        final missZ = oz + dz * nearestAlongRay - _nearestOnVillagerAxis.z;
+        final miss = math.sqrt(missX * missX + missY * missY + missZ * missZ);
         if (miss > villagerRadius + Tuning.aimVillagerSnap ||
-            miss >= nearestMiss ||
-            along > best - 0.2) {
+            miss >= smallestMiss ||
+            nearestAlongRay > _hitDistance - _nearMissClearance) {
           continue;
         }
-        nearestMiss = miss;
+        smallestMiss = miss;
       }
-      found = AimPickKind.villager;
-      who = i;
+      _candidateKind = AimPickKind.villager;
+      _candidateVillager = i;
       // The middle of the body at the height that was pressed, so the rock
       // meets it squarely instead of grazing its near side.
-      p.setFrom(_near);
+      _candidatePoint.setFrom(_nearestOnVillagerAxis);
     }
+  }
 
-    if (found == AimPickKind.nothing) {
-      final focus = spec.focus;
-      // The ground, while it is part of the field.
-      final far = focus.z - spec.focusRadius - Tuning.aimFarMargin;
-      if (dy < -1e-6 && oy > 0) {
-        final t = -oy / dy;
-        final z = oz + dz * t;
-        if (z >= far) {
-          p.setValues(ox + dx * t, rockRadius, z);
-          found = AimPickKind.ground;
-        }
-      }
-      if (found == AimPickKind.nothing) {
-        // The upright plane through the focus, facing the slingshot.
-        var nx = rest.x - focus.x;
-        var nz = rest.z - focus.z;
-        final length = math.sqrt(nx * nx + nz * nz);
-        if (length < 1e-6) return false;
-        nx /= length;
-        nz /= length;
-        final closing = dx * nx + dz * nz;
-        if (closing > -1e-6) return false;
-        final t = ((focus.x - ox) * nx + (focus.z - oz) * nz) / closing;
-        if (t <= 0) return false;
-        p.setValues(
-          ox + dx * t,
-          math.max(rockRadius, oy + dy * t),
-          oz + dz * t,
-        );
-        found = AimPickKind.air;
-      }
+  /// The ground, while it is part of the field: no farther past the
+  /// level's focus sphere than [Tuning.aimFarMargin].
+  void _pickGround(LevelSpec level, vm.Vector3 origin, vm.Vector3 direction) {
+    final isGoingDownFromAbove =
+        direction.y < -_parallelTolerance && origin.y > 0;
+    if (!isGoingDownFromAbove) return;
+    final farthestZ = level.focus.z - level.focusRadius - Tuning.aimFarMargin;
+    final distance = -origin.y / direction.y;
+    final z = origin.z + direction.z * distance;
+    if (z >= farthestZ) {
+      _candidatePoint.setValues(
+        origin.x + direction.x * distance,
+        rockRadius,
+        z,
+      );
+      _candidateKind = AimPickKind.ground;
     }
+  }
 
-    if (rest.z - p.z < Tuning.aimMinRange) return false;
-    point.setFrom(p);
-    kind = found;
-    villager = found == AimPickKind.villager ? who : -1;
+  /// The upright plane through the level's focus, facing the slingshot:
+  /// what a press on the sky or on the far meadow means. Returns false when
+  /// the ray never meets that plane from the slingshot's side.
+  bool _pickAirOverFocus(
+    LevelSpec level,
+    vm.Vector3 rest,
+    vm.Vector3 origin,
+    vm.Vector3 direction,
+  ) {
+    final focus = level.focus;
+    // The plane's normal: level, from the focus toward the slingshot.
+    var normalX = rest.x - focus.x;
+    var normalZ = rest.z - focus.z;
+    final length = math.sqrt(normalX * normalX + normalZ * normalZ);
+    if (length < _coincidentDistance) return false;
+    normalX /= length;
+    normalZ /= length;
+    // Negative while the ray heads into the plane's face.
+    final closing = direction.x * normalX + direction.z * normalZ;
+    if (closing > -_parallelTolerance) return false;
+    final distance =
+        ((focus.x - origin.x) * normalX + (focus.z - origin.z) * normalZ) /
+        closing;
+    if (distance <= 0) return false;
+    _candidatePoint.setValues(
+      origin.x + direction.x * distance,
+      math.max(rockRadius, origin.y + direction.y * distance),
+      origin.z + direction.z * distance,
+    );
+    _candidateKind = AimPickKind.air;
     return true;
   }
 }

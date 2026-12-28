@@ -84,51 +84,51 @@ void applyLook(Scene scene, LookSettings settings) {
       ? AntiAliasingMode.msaa
       : AntiAliasingMode.fxaa;
 
-  final env = scene.environmentSettings;
-  env.toneMapping = switch (settings.toneMapping) {
+  final environment = scene.environmentSettings;
+  environment.toneMapping = switch (settings.toneMapping) {
     LookToneMapping.aces => ToneMappingMode.aces,
     LookToneMapping.neutral => ToneMappingMode.pbrNeutral,
     LookToneMapping.agx => ToneMappingMode.agx,
   };
-  env.exposure = 1.0;
+  environment.exposure = 1.0;
   // The sky is bright to look at; as a light it is turned down so shadows
   // keep their depth.
-  env.environmentIntensity = 0.5;
+  environment.environmentIntensity = 0.5;
 
-  env.colorGradingEnabled = true;
-  env.saturation = 1.05;
-  env.contrast = 1.06;
-  env.temperature = 0.04;
+  environment.colorGradingEnabled = true;
+  environment.saturation = 1.05;
+  environment.contrast = 1.06;
+  environment.temperature = 0.04;
 
-  env.bloomEnabled = settings.bloom;
-  env.bloomThreshold = 1.05;
-  env.bloomIntensity = 0.10;
-  env.bloomScatter = 0.7;
+  environment.bloomEnabled = settings.bloom;
+  environment.bloomThreshold = 1.05;
+  environment.bloomIntensity = 0.10;
+  environment.bloomScatter = 0.7;
 
-  env.vignetteEnabled = settings.vignette;
-  env.vignetteIntensity = 0.28;
-  env.vignetteRadius = 0.82;
-  env.vignetteSmoothness = 0.6;
+  environment.vignetteEnabled = settings.vignette;
+  environment.vignetteIntensity = 0.28;
+  environment.vignetteRadius = 0.82;
+  environment.vignetteSmoothness = 0.6;
 
-  env.ambientOcclusionEnabled = settings.ambientOcclusion;
-  env.ambientOcclusionRadius = 0.45;
-  env.ambientOcclusionIntensity = 1.0;
-  env.ambientOcclusionHalfResolution = true;
+  environment.ambientOcclusionEnabled = settings.ambientOcclusion;
+  environment.ambientOcclusionRadius = 0.45;
+  environment.ambientOcclusionIntensity = 1.0;
+  environment.ambientOcclusionHalfResolution = true;
 
-  env.fogEnabled = settings.fog;
-  env.fogMode = FogMode.exponential;
-  env.fogColor = vm.Vector3(0.55, 0.76, 1.0);
-  env.fogSkyColorInfluence = 0.5;
-  env.fogDensity = 0.0028;
-  env.fogStart = 45.0;
-  env.fogMaxOpacity = 0.9;
-  env.fogSunInScatter = 0.25;
+  environment.fogEnabled = settings.fog;
+  environment.fogMode = FogMode.exponential;
+  environment.fogColor = vm.Vector3(0.55, 0.76, 1.0);
+  environment.fogSkyColorInfluence = 0.5;
+  environment.fogDensity = 0.0028;
+  environment.fogStart = 45.0;
+  environment.fogMaxOpacity = 0.9;
+  environment.fogSunInScatter = 0.25;
 
-  env.depthOfFieldEnabled = settings.depthOfField;
-  env.depthOfFieldFStop = 2.0;
-  env.depthOfFieldBlurScale = 1.0;
-  env.depthOfFieldMaxForegroundBlur = 6.0;
-  env.depthOfFieldMaxBackgroundBlur = 10.0;
+  environment.depthOfFieldEnabled = settings.depthOfField;
+  environment.depthOfFieldFStop = 2.0;
+  environment.depthOfFieldBlurScale = 1.0;
+  environment.depthOfFieldMaxForegroundBlur = 6.0;
+  environment.depthOfFieldMaxBackgroundBlur = 10.0;
 
-  scene.environmentSettings = env;
+  scene.environmentSettings = environment;
 }

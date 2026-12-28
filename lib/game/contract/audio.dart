@@ -52,7 +52,12 @@ abstract interface class GameAudio {
 
   /// Plays a one-shot. [volume] 0 to 1, [pitch] is a playback-rate
   /// multiplier, [position] makes it positional when given.
-  void play(Sfx sfx, {double volume = 1, double pitch = 1, vm.Vector3? position});
+  void play(
+    Sfx sfx, {
+    double volume = 1,
+    double pitch = 1,
+    vm.Vector3? position,
+  });
 
   /// Starts or retunes a loop; a [volume] of 0 stops it.
   void setLoop(SfxLoop loop, {required double volume, double pitch = 1});
@@ -70,7 +75,12 @@ class SilentAudio implements GameAudio {
   Future<void> load() async {}
 
   @override
-  void play(Sfx sfx, {double volume = 1, double pitch = 1, vm.Vector3? position}) {}
+  void play(
+    Sfx sfx, {
+    double volume = 1,
+    double pitch = 1,
+    vm.Vector3? position,
+  }) {}
 
   @override
   void setLoop(SfxLoop loop, {required double volume, double pitch = 1}) {}

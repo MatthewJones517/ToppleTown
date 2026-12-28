@@ -6,7 +6,7 @@ import 'level_spec.dart';
 
 abstract final class Scoring {
   /// Each little person knocked out.
-  static const int villager = 500;
+  static const int villagerKnockedOut = 500;
 
   /// Each glass block shattered.
   static const int glassBroken = 100;
@@ -25,7 +25,11 @@ abstract final class Scoring {
 
   /// Stars for a cleared level: 3, 2 or 1. A level that was not cleared
   /// earns 0.
-  static int stars(LevelSpec level, {required int shotsUsed, required bool cleared}) {
+  static int stars(
+    LevelSpec level, {
+    required int shotsUsed,
+    required bool cleared,
+  }) {
     if (!cleared) return 0;
     if (shotsUsed <= level.threeStarShots) return 3;
     if (shotsUsed <= level.twoStarShots) return 2;

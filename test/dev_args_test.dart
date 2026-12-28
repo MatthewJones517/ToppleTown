@@ -19,7 +19,7 @@ void main() {
     expect(args.logFps, isTrue);
     expect(args.timeScale, 0.25);
     expect(args.logFile, 'C:/tmp/cap/app.log');
-    expect(args.wantsCapture, isTrue);
+    expect(args.wantsTimedCaptures, isTrue);
     expect(args.extra, ['--something-else']);
   });
 
@@ -36,7 +36,7 @@ void main() {
   test('defaults when no arguments are given', () {
     final args = DevArgs.parse(const []);
     expect(args.scenario, '');
-    expect(args.wantsCapture, isFalse);
+    expect(args.wantsTimedCaptures, isFalse);
     expect(args.logFile, isNull);
     expect(args.timeScale, 1.0);
   });

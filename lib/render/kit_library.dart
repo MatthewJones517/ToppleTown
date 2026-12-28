@@ -22,7 +22,12 @@ const Set<String> _noOutlineAssets = {
 
 /// One drawable piece of a kit model.
 class KitPart {
-  KitPart(this.geometry, this.material, this.transform, {required this.isOutline});
+  KitPart(
+    this.geometry,
+    this.material,
+    this.transform, {
+    required this.isOutline,
+  });
 
   final Geometry geometry;
   final Material material;
@@ -47,6 +52,11 @@ class KitLibrary {
   /// Whether new templates get outline hulls. Set before [load].
   bool outlines = true;
 
+  /// How [load] splits its progress: reading the models comes first, making
+  /// their materials second.
+  static const double _modelsProgressShare = 0.8;
+  static const double _materialsProgressShare = 0.2;
+
   bool has(String id) => _templates.containsKey(id);
 
   Iterable<String> get ids => _templates.keys;
@@ -55,103 +65,126 @@ class KitLibrary {
   /// to load is logged and left out; callers fall back to a primitive.
   Future<void> load({void Function(double progress)? onProgress}) async {
     await materials.load();
-    var done = 0;
-    final total = kitLoaders.length;
+    await _loadTemplates(onProgress);
+    final colors = _collectMaterialColors();
+    await _createToonMaterials(colors, onProgress);
+    for (final MapEntry(key: id, value: template) in _templates.entries) {
+      _prepareTemplate(id, template);
+    }
+    debugPrint(
+      '[render] kit loaded: ${_templates.length}/${kitLoaders.length} models, '
+      '${colors.length} materials',
+    );
+  }
+
+  Future<void> _loadTemplates(
+    void Function(double progress)? onProgress,
+  ) async {
+    var doneCount = 0;
+    final totalCount = kitLoaders.length;
     await Future.wait([
-      for (final entry in kitLoaders.entries)
-        entry
-            .value()
+      for (final MapEntry(key: id, value: loadModel) in kitLoaders.entries)
+        loadModel()
             .then<void>(
-              (node) => _templates[entry.key] = node,
+              (node) => _templates[id] = node,
               onError: (Object error) {
                 debugPrint(
-                  '[render] WARNING: model "${entry.key}" did not load '
+                  '[render] WARNING: model "$id" did not load '
                   '($error); a primitive stands in for it',
                 );
               },
             )
             .whenComplete(() {
-              done++;
-              onProgress?.call(0.8 * done / total);
+              doneCount++;
+              onProgress?.call(_modelsProgressShare * doneCount / totalCount);
             }),
     ]);
+  }
 
-    // One toon material per kit material name, colored from the models.
+  // The base color the models give each kit material name. The first model
+  // to use a name decides.
+  Map<String, vm.Vector4> _collectMaterialColors() {
     final colors = <String, vm.Vector4>{};
     for (final template in _templates.values) {
-      _visitPrimitives(template, (node, primitive) {
-        final source = primitive.material;
-        final color = source is PhysicallyBasedMaterial
-            ? source.baseColorFactor
-            : source is UnlitMaterial
-            ? source.baseColorFactor
-            : vm.Vector4(1, 1, 1, 1);
-        colors.putIfAbsent(_materialKey(source), () => color.clone());
+      _visitMeshes(template, (mesh) {
+        for (final primitive in mesh.primitives) {
+          final source = primitive.material;
+          final color = _baseColorOf(source);
+          colors.putIfAbsent(_kitMaterialName(source), () => color.clone());
+        }
       });
     }
-    var made = 0;
-    for (final entry in colors.entries) {
-      await materials.ensure(entry.key, entry.value);
-      made++;
-      onProgress?.call(0.8 + 0.2 * made / colors.length);
-    }
+    return colors;
+  }
 
-    for (final entry in _templates.entries) {
-      _prepare(entry.key, entry.value);
+  static vm.Vector4 _baseColorOf(Material material) {
+    if (material is PhysicallyBasedMaterial) return material.baseColorFactor;
+    if (material is UnlitMaterial) return material.baseColorFactor;
+    // Any other kind of material has no base color to read: use white.
+    return vm.Vector4(1, 1, 1, 1);
+  }
+
+  // One toon material per kit material name, colored from the models.
+  Future<void> _createToonMaterials(
+    Map<String, vm.Vector4> colors,
+    void Function(double progress)? onProgress,
+  ) async {
+    var madeCount = 0;
+    for (final MapEntry(key: name, value: color) in colors.entries) {
+      await materials.ensure(name, color);
+      madeCount++;
+      onProgress?.call(
+        _modelsProgressShare +
+            _materialsProgressShare * madeCount / colors.length,
+      );
     }
-    debugPrint(
-      '[render] kit loaded: ${_templates.length}/$total models, '
-      '${colors.length} materials',
+  }
+
+  static String _kitMaterialName(Material material) =>
+      material.name.isEmpty ? 'mat_unnamed' : material.name;
+
+  // Calls [visit] for the mesh of [node], if it has one, and then for the
+  // meshes of everything below it.
+  static void _visitMeshes(Node node, void Function(Mesh mesh) visit) {
+    final mesh = node.mesh;
+    if (mesh != null) visit(mesh);
+    for (final child in node.children) {
+      _visitMeshes(child, visit);
+    }
+  }
+
+  void _prepareTemplate(String id, Node template) {
+    final wantsOutline = outlines && !_noOutlineAssets.contains(id);
+    _visitMeshes(
+      template,
+      (mesh) => _swapInToonMaterials(mesh, wantsOutline: wantsOutline),
     );
   }
 
-  static String _materialKey(Material material) =>
-      material.name.isEmpty ? 'mat_unnamed' : material.name;
-
-  static void _visitPrimitives(
-    Node node,
-    void Function(Node node, MeshPrimitive primitive) visit,
-  ) {
-    final mesh = node.mesh;
-    if (mesh != null) {
-      for (final primitive in mesh.primitives) {
-        visit(node, primitive);
+  // Replaces the materials the model came with by their toon versions and,
+  // when [wantsOutline], adds an outline hull for each primitive whose
+  // material is drawn outlined.
+  void _swapInToonMaterials(Mesh mesh, {required bool wantsOutline}) {
+    final outlinedPrimitives = <MeshPrimitive>[];
+    for (final primitive in mesh.primitives) {
+      final name = _kitMaterialName(primitive.material);
+      final toon = materials[name];
+      if (toon == null) continue;
+      primitive.material = toon;
+      if (wantsOutline && recipeFor(name).isOutlined) {
+        outlinedPrimitives.add(primitive);
       }
     }
-    for (final child in node.children) {
-      _visitPrimitives(child, visit);
-    }
-  }
+    if (outlinedPrimitives.isEmpty) return;
 
-  void _prepare(String id, Node template) {
-    final wantsOutline = outlines && !_noOutlineAssets.contains(id);
-    void walk(Node node) {
-      final mesh = node.mesh;
-      if (mesh != null) {
-        final outlined = <MeshPrimitive>[];
-        for (final primitive in mesh.primitives) {
-          final key = _materialKey(primitive.material);
-          final toon = materials[key];
-          if (toon == null) continue;
-          primitive.material = toon;
-          if (wantsOutline && recipeFor(key).outlined) outlined.add(primitive);
-        }
-        if (outlined.isNotEmpty) {
-          bakeOutlineNormals(mesh);
-          for (final primitive in outlined) {
-            mesh.primitives.add(
-              MeshPrimitive(primitive.geometry, materials.outline)
-                ..castsShadow = false,
-            );
-          }
-        }
-      }
-      for (final child in node.children) {
-        walk(child);
-      }
+    // A hull is the same geometry drawn once more with the outline material.
+    bakeOutlineNormals(mesh);
+    for (final primitive in outlinedPrimitives) {
+      mesh.primitives.add(
+        MeshPrimitive(primitive.geometry, materials.outline)
+          ..castsShadow = false,
+      );
     }
-
-    walk(template);
   }
 
   /// A new instance of model [id], or null when the model is missing.
@@ -169,17 +202,13 @@ class KitLibrary {
   // Node.clone() copies a mesh's primitives without their flags, so the
   // outline hulls of a clone would cast shadows again.
   void _fixOutlineFlags(Node node) {
-    final mesh = node.mesh;
-    if (mesh != null) {
+    _visitMeshes(node, (mesh) {
       for (final primitive in mesh.primitives) {
         if (identical(primitive.material, materials.outline)) {
           primitive.castsShadow = false;
         }
       }
-    }
-    for (final child in node.children) {
-      _fixOutlineFlags(child);
-    }
+    });
   }
 
   /// Every drawable piece of model [id] with its transform relative to the
@@ -188,29 +217,29 @@ class KitLibrary {
   List<KitPart> parts(String id) {
     final template = _templates[id];
     if (template == null) return const [];
-    final out = <KitPart>[];
-    void walk(Node node, vm.Matrix4 parent) {
-      final world = parent * node.localTransform;
+    final parts = <KitPart>[];
+    void collect(Node node, vm.Matrix4 parentTransform) {
+      final transformInModel = parentTransform * node.localTransform;
       final mesh = node.mesh;
       if (mesh != null) {
         for (final primitive in mesh.primitives) {
-          out.add(
+          parts.add(
             KitPart(
               primitive.geometry,
               primitive.material,
-              world,
+              transformInModel,
               isOutline: identical(primitive.material, materials.outline),
             ),
           );
         }
       }
       for (final child in node.children) {
-        walk(child, world);
+        collect(child, transformInModel);
       }
     }
 
-    walk(template, vm.Matrix4.identity());
-    return out;
+    collect(template, vm.Matrix4.identity());
+    return parts;
   }
 
   /// The first mesh found under model [id]'s template, for callers that
@@ -219,16 +248,16 @@ class KitLibrary {
     final template = _templates[id];
     if (template == null) return null;
     Mesh? found;
-    void walk(Node node) {
+    void search(Node node) {
       if (found != null) return;
       found = node.mesh;
       if (found != null) return;
       for (final child in node.children) {
-        walk(child);
+        search(child);
       }
     }
 
-    walk(template);
+    search(template);
     return found;
   }
 
@@ -238,19 +267,19 @@ class KitLibrary {
     final template = _templates[id];
     if (template == null) return vm.Matrix4.identity();
     vm.Matrix4? found;
-    void walk(Node node, vm.Matrix4 parent) {
+    void search(Node node, vm.Matrix4 parentTransform) {
       if (found != null) return;
-      final world = parent * node.localTransform;
+      final transformInModel = parentTransform * node.localTransform;
       if (node.mesh != null) {
-        found = world;
+        found = transformInModel;
         return;
       }
       for (final child in node.children) {
-        walk(child, world);
+        search(child, transformInModel);
       }
     }
 
-    walk(template, vm.Matrix4.identity());
+    search(template, vm.Matrix4.identity());
     return found ?? vm.Matrix4.identity();
   }
 }

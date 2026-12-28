@@ -1,4 +1,6 @@
-// Entry point of Topple Town.
+// Entry point of Topple Town. main() parses the command line and runs
+// ToppleTownApp, which creates the game, hands it to the scenario and puts
+// the interface over it. Both are right below the imports.
 //
 // Command line arguments are the dev arguments documented in
 // lib/dev/dev_args.dart (--capture-dir, --capture-at, --exit-after-capture,
@@ -87,6 +89,7 @@
 import 'dart:io';
 import 'dart:ui' show AppExitResponse;
 
+import 'package:flutter_scene/scene.dart' show RenderFrameStats;
 import 'package:material_ui/material_ui.dart';
 import 'package:vector_math/vector_math.dart' show Vector3;
 
@@ -107,8 +110,6 @@ import 'ui/screens/loading_screen.dart' show LoadingScreen;
 import 'ui/theme.dart' show ScaledUi, UiColors, UiText;
 import 'ui/widgets/motion.dart' show MovingScale;
 
-// The pieces the game is assembled from.
-//
 // Extra dev arguments understood here:
 //   --dev-shell   use the bare text overlay from lib/dev instead of the real
 //                 interface
@@ -135,119 +136,17 @@ import 'ui/widgets/motion.dart' show MovingScale;
 //   slingshot.exe --scenario=play:0:-3.38/20/0.380:menu=2:after=7:then=restart:linger=5 \
 //       --capture-dir=$D --exit-after-capture --frame-stats --no-png --sound
 
-/// How the game looks.
-GameVisuals createVisuals() => StylizedVisuals();
-
-/// How the game sounds. The same [ui.MuteGate] goes to the game and to the
-/// interface, so the menu's mute button silences both.
-GameAudio createAudio(DevArgs args) {
-  final quiet =
-      args.extra.contains('--silent') ||
-      (args.captureDir != null && !args.extra.contains('--sound'));
-  if (quiet) return const SilentAudio();
-  final audio = SoloudGameAudio();
-  return ui.MuteGate(
-    args.frameStats ? _TimedAudio(audio) : audio,
-    // Mute at the output, so the music and ambience keep their place.
-    silence: (muted) {
-      FrameStats.mark(muted ? 'mute' : 'unmute');
-      audio.muted = muted;
-    },
-  );
-}
-
-/// Reports every sound call to [FrameStats]: which sound, on which frame,
-/// and how long the call kept the UI thread.
-class _TimedAudio implements GameAudio {
-  _TimedAudio(this.inner);
-
-  final GameAudio inner;
-
-  @override
-  Future<void> load() => inner.load();
-
-  @override
-  void play(Sfx sfx, {double volume = 1, double pitch = 1, Vector3? position}) {
-    FrameStats.mark('sfx:${sfx.name}');
-    FrameStats.time(
-      'audio',
-      () => inner.play(sfx, volume: volume, pitch: pitch, position: position),
-    );
-  }
-
-  @override
-  void setLoop(SfxLoop loop, {required double volume, double pitch = 1}) {
-    FrameStats.mark('loop:${loop.name}=${volume.toStringAsFixed(2)}');
-    FrameStats.time(
-      'audio',
-      () => inner.setLoop(loop, volume: volume, pitch: pitch),
-    );
-  }
-
-  @override
-  void setListener(Vector3 position, Vector3 forward) =>
-      FrameStats.time('audio', () => inner.setListener(position, forward));
-
-  @override
-  void dispose() => inner.dispose();
-}
-
-/// The interface drawn over the game.
-Widget buildGameRoot(GameController game, GameAudio audio, DevArgs args) {
-  if (args.extra.contains('--dev-shell')) {
-    return MaterialApp(
-      title: ui.kGameTitle,
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData.dark(),
-      home: Scaffold(body: dev.GameShell(game: game)),
-    );
-  }
-  return ui.SlingshotApp(
-    controller: game,
-    audio: audio,
-    windowMode: ui.WindowMode.forPlatform(),
-    // Scripted capture runs must not read or write the player's saved bests.
-    progress:
-        args.captureDir != null && !args.extra.contains('--real-progress')
-        ? ui.MemoryProgressStore()
-        : ui.SharedPrefsProgressStore(),
-  );
-}
-
-/// What the window shows when the game could not even be created: the
-/// loading screen in its failed state, with no game behind it.
-Widget buildStartFailure(String error) {
-  final hud = ValueNotifier(HudState(loadError: error));
-  return WidgetsApp(
-    title: ui.kGameTitle,
-    color: UiColors.sky,
-    debugShowCheckedModeBanner: false,
-    textStyle: UiText.body(18, color: UiColors.ink),
-    builder: (context, _) => ScaledUi(child: LoadingScreen(hud: hud)),
-  );
-}
-
-/// Ends a scripted run whose game never started. Nothing that would end it
-/// can still happen (no first frame, so no captures, and the scenario never
-/// finishes), and the exit code tells the script that it failed.
-Future<void> _failScriptedRun(String message) async {
-  stderr.writeln(message);
-  try {
-    await FrameStats.finish();
-    await stdout.flush();
-    await stderr.flush();
-  } finally {
-    exit(1);
-  }
-}
-
 void main(List<String> arguments) {
   final args = DevArgs.parse(arguments);
   runWithDevHarness(args, () => runApp(ToppleTownApp(args: args)));
 }
 
+/// The scenarios that show the engine sandbox (lib/dev/sandbox_scene.dart)
+/// in place of the game.
 const _sandboxScenarios = {'stack', 'perf150', 'probe'};
 
+/// The whole app: the game with its interface drawn over it, wrapped in the
+/// capture harness.
 class ToppleTownApp extends StatefulWidget {
   const ToppleTownApp({super.key, required this.args});
 
@@ -259,7 +158,10 @@ class ToppleTownApp extends StatefulWidget {
 
 class _ToppleTownAppState extends State<ToppleTownApp> {
   SlingshotGame? _game;
-  Widget? _root;
+
+  /// The game with its interface, or the start failure screen. Stays null
+  /// for a sandbox scenario, which has no game.
+  Widget? _gameRoot;
   AppLifecycleListener? _lifecycle;
 
   @override
@@ -270,111 +172,24 @@ class _ToppleTownAppState extends State<ToppleTownApp> {
 
     final scenario = Scenario.parse(args.scenario);
     final audio = createAudio(args);
-    final SlingshotGame game;
-    try {
-      game = SlingshotGame(
-        visuals: createVisuals(),
-        audio: audio,
-        levels: scenario.levelsFor(Levels.all()),
-      );
-    } catch (error, stack) {
-      // The 3D scene is created with the game and needs a graphics device,
-      // so a PC without a usable one fails here, before loading starts.
-      debugPrint('[main] the game could not be created: $error\n$stack');
-      if (args.exitAfterCapture) {
-        _failScriptedRun('[main] the game could not be created: $error');
-      }
-      _root = buildStartFailure('$error');
-      return;
-    }
-    for (final arg in args.extra) {
-      if (arg.startsWith('--gpu-frames=')) {
-        final frames = int.tryParse(arg.substring('--gpu-frames='.length));
-        if (frames != null) game.scene.maxGpuFramesInFlight = frames;
-      }
-      if (arg == '--no-layer-scale') MovingScale.throughLayer = false;
-    }
+    final game = _createGameOrShowStartFailure(scenario, audio);
+    if (game == null) return;
+
+    _applyMeasuringOverrides(game, args.extra);
     game
       ..devTimeScale = args.timeScale
       // The capture clock starts with the first frame of the loaded scene.
       ..onFirstFrame = CaptureHarness.markSceneReady;
-    game.loaded
-        .then((_) => UiTaps.schedule(args.extra))
-        .catchError((Object error) {
-          debugPrint('[main] the game failed to load: $error');
-          if (args.exitAfterCapture) {
-            _failScriptedRun('[main] the game failed to load: $error');
-          }
-        });
-    ScenarioRunner(
-      game,
-      scenario,
-      capture: args.captureDir == null || args.noPng
-          ? null
-          : CaptureHarness.captureNow,
-      onDone: () {
-        // Timed captures quit by themselves; a purely scripted run quits
-        // here, after the last scripted frame has had time to be written.
-        if (args.exitAfterCapture &&
-            args.captureDir != null &&
-            args.captureAt.isEmpty) {
-          Future<void>.delayed(
-            const Duration(milliseconds: 900),
-            () => FrameStats.finish().whenComplete(() => exit(0)),
-          );
-        }
-      },
-    ).attach();
+    _handleLoadingOutcome(game);
+    _attachScenarioRunner(game, scenario);
     if (FrameStats.enabled) {
-      final scripted = game.onFrame;
-      game.onFrame = (dt) {
-        scripted?.call(dt);
-        FrameStats.gameDt(dt);
-      };
-      FrameStats.describe = () => game.paused ? 'paused' : game.phase.name;
-      FrameStats.heldCount = () => game.scene.pacedFrameCount;
-      // What the 3D renderer did for this frame: the time the UI thread
-      // spent encoding each pass, the draw calls, and any pipeline built on
-      // the spot (a first-use shader compile, which is a hitch).
-      var lastRendered = -1;
-      final logPasses = args.extra.contains('--render-stats');
-      FrameStats.endOfFrame = () {
-        final frame = game.scene.renderStats.latest;
-        if (frame == null || frame.frameIndex == lastRendered) return;
-        lastRendered = frame.frameIndex;
-        if (logPasses && frame.frameIndex % 288 == 0) {
-          debugPrint(
-            '[render-stats] ${game.phase.name} cpu ${frame.cpuMicros} us, '
-            '${frame.counters.toJson()}',
-          );
-          for (final view in frame.views) {
-            for (final pass in view.passes) {
-              final c = pass.counters;
-              debugPrint(
-                '[render-stats]   ${pass.name.padRight(14)} '
-                '${pass.cpuMicros.toString().padLeft(5)} us  draws ${c.draws} '
-                'instances ${c.instances} submitted ${c.submitted} '
-                'culled ${c.culled} binds ${c.pipelineBinds} '
-                'batches ${c.batches} (${c.batchedItems} items)',
-              );
-            }
-          }
-        }
-        FrameStats.cost('render', frame.cpuMicros);
-        FrameStats.count('draws', frame.counters.draws);
-        for (final view in frame.views) {
-          for (final pass in view.passes) {
-            FrameStats.cost('pass:${pass.name}', pass.cpuMicros);
-          }
-        }
-        if (frame.counters.pipelineBuilds > 0) {
-          FrameStats.count('pipelineBuilds', frame.counters.pipelineBuilds);
-          FrameStats.mark('pipeline built x${frame.counters.pipelineBuilds}');
-        }
-      };
+      _reportGameToFrameStats(
+        game,
+        logsRenderPasses: args.extra.contains('--render-stats'),
+      );
     }
     _game = game;
-    _root = buildGameRoot(game, audio, args);
+    _gameRoot = buildGameRoot(game, audio, args);
     // Closing the window does not dispose the widget tree, so shut the game
     // (and with it the audio engine) down here.
     _lifecycle = AppLifecycleListener(
@@ -383,6 +198,67 @@ class _ToppleTownAppState extends State<ToppleTownApp> {
         return AppExitResponse.exit;
       },
     );
+  }
+
+  /// Returns the game, or null after putting the start failure screen up.
+  SlingshotGame? _createGameOrShowStartFailure(
+    Scenario scenario,
+    GameAudio audio,
+  ) {
+    try {
+      return SlingshotGame(
+        visuals: createVisuals(),
+        audio: audio,
+        levels: scenario.levelsFor(Levels.all()),
+      );
+    } catch (error, stack) {
+      // The 3D scene is created with the game and needs a graphics device,
+      // so a PC without a usable one fails here, before loading starts.
+      debugPrint('[main] the game could not be created: $error\n$stack');
+      if (widget.args.exitAfterCapture) {
+        _failScriptedRun('[main] the game could not be created: $error');
+      }
+      _gameRoot = buildStartFailure('$error');
+      return null;
+    }
+  }
+
+  /// Starts the --tap presses once the game has loaded. A load that fails
+  /// is logged, and ends a scripted run.
+  void _handleLoadingOutcome(SlingshotGame game) {
+    final args = widget.args;
+    final afterLoading = game.loaded.then((_) => UiTaps.schedule(args.extra));
+    afterLoading.catchError((Object error) {
+      debugPrint('[main] the game failed to load: $error');
+      if (args.exitAfterCapture) {
+        _failScriptedRun('[main] the game failed to load: $error');
+      }
+    });
+  }
+
+  /// Hands the game to the scenario, which plays it as --scenario says.
+  void _attachScenarioRunner(SlingshotGame game, Scenario scenario) {
+    final args = widget.args;
+    final savesScenarioFrames = _isCaptureRun(args) && !args.noPng;
+    ScenarioRunner(
+      game,
+      scenario,
+      capture: savesScenarioFrames ? CaptureHarness.captureNow : null,
+      onDone: () {
+        // Timed captures quit by themselves; a purely scripted run quits
+        // here, after the last scripted frame has had time to be written.
+        final quitsWhenScenarioEnds =
+            args.exitAfterCapture &&
+            _isCaptureRun(args) &&
+            args.captureAt.isEmpty;
+        if (quitsWhenScenarioEnds) {
+          Future<void>.delayed(
+            _lastFrameWriteTime,
+            () => FrameStats.finish().whenComplete(() => exit(0)),
+          );
+        }
+      },
+    ).attach();
   }
 
   void _shutDown() {
@@ -401,14 +277,216 @@ class _ToppleTownAppState extends State<ToppleTownApp> {
   Widget build(BuildContext context) {
     return CaptureHarness(
       args: widget.args,
-      child:
-          _root ??
-          MaterialApp(
-            title: ui.kGameTitle,
-            debugShowCheckedModeBanner: false,
-            theme: ThemeData.dark(),
-            home: Scaffold(body: SandboxView(args: widget.args)),
-          ),
+      child: _gameRoot ?? _buildDevApp(SandboxView(args: widget.args)),
     );
+  }
+}
+
+// The pieces the game is assembled from.
+
+/// How the game looks.
+GameVisuals createVisuals() => StylizedVisuals();
+
+/// How the game sounds. The same [ui.MuteGate] goes to the game and to the
+/// interface, so the menu's mute button silences both.
+GameAudio createAudio(DevArgs args) {
+  if (_wantsSilence(args)) return const SilentAudio();
+  final audio = SoloudGameAudio();
+  return ui.MuteGate(
+    args.frameStats ? _TimedAudio(audio) : audio,
+    // Mute at the output, so the music and ambience keep their place.
+    silence: (muted) {
+      FrameStats.mark(muted ? 'mute' : 'unmute');
+      audio.muted = muted;
+    },
+  );
+}
+
+/// True when the run saves frames to --capture-dir, which is what scripts
+/// do: nobody is playing.
+bool _isCaptureRun(DevArgs args) => args.captureDir != null;
+
+bool _wantsSilence(DevArgs args) =>
+    args.extra.contains('--silent') ||
+    (_isCaptureRun(args) && !args.extra.contains('--sound'));
+
+/// Reports every sound call to [FrameStats]: which sound, on which frame,
+/// and how long the call kept the UI thread.
+class _TimedAudio implements GameAudio {
+  _TimedAudio(this.inner);
+
+  static const String _costBucket = 'audio';
+
+  final GameAudio inner;
+
+  @override
+  Future<void> load() => inner.load();
+
+  @override
+  void play(Sfx sfx, {double volume = 1, double pitch = 1, Vector3? position}) {
+    FrameStats.mark('sfx:${sfx.name}');
+    FrameStats.time(
+      _costBucket,
+      () => inner.play(sfx, volume: volume, pitch: pitch, position: position),
+    );
+  }
+
+  @override
+  void setLoop(SfxLoop loop, {required double volume, double pitch = 1}) {
+    FrameStats.mark('loop:${loop.name}=${volume.toStringAsFixed(2)}');
+    FrameStats.time(
+      _costBucket,
+      () => inner.setLoop(loop, volume: volume, pitch: pitch),
+    );
+  }
+
+  @override
+  void setListener(Vector3 position, Vector3 forward) =>
+      FrameStats.time(_costBucket, () => inner.setListener(position, forward));
+
+  @override
+  void dispose() => inner.dispose();
+}
+
+/// The interface drawn over the game.
+Widget buildGameRoot(GameController game, GameAudio audio, DevArgs args) {
+  if (args.extra.contains('--dev-shell')) {
+    return _buildDevApp(dev.GameShell(game: game));
+  }
+  // Scripted capture runs must not read or write the player's saved bests.
+  final usesSavedProgress =
+      !_isCaptureRun(args) || args.extra.contains('--real-progress');
+  return ui.SlingshotApp(
+    controller: game,
+    audio: audio,
+    windowMode: ui.WindowMode.forPlatform(),
+    progress: usesSavedProgress
+        ? ui.SharedPrefsProgressStore()
+        : ui.MemoryProgressStore(),
+  );
+}
+
+/// The plain dark app that the developer screens (the --dev-shell overlay
+/// and the engine sandbox) are shown in.
+Widget _buildDevApp(Widget body) {
+  return MaterialApp(
+    title: ui.kGameTitle,
+    debugShowCheckedModeBanner: false,
+    theme: ThemeData.dark(),
+    home: Scaffold(body: body),
+  );
+}
+
+/// What the window shows when the game could not even be created: the
+/// loading screen in its failed state, with no game behind it.
+Widget buildStartFailure(String error) {
+  final hud = ValueNotifier(HudState(loadError: error));
+  return WidgetsApp(
+    title: ui.kGameTitle,
+    color: UiColors.sky,
+    debugShowCheckedModeBanner: false,
+    textStyle: UiText.body(18, color: UiColors.ink),
+    builder: (context, _) => ScaledUi(child: LoadingScreen(hud: hud)),
+  );
+}
+
+// What only developer and scripted runs use.
+
+/// Applies --gpu-frames=N and --no-layer-scale, which change how the game
+/// draws so that the difference can be measured.
+void _applyMeasuringOverrides(SlingshotGame game, List<String> extraArgs) {
+  const gpuFramesPrefix = '--gpu-frames=';
+  for (final arg in extraArgs) {
+    if (arg.startsWith(gpuFramesPrefix)) {
+      final frames = int.tryParse(arg.substring(gpuFramesPrefix.length));
+      if (frames != null) game.scene.maxGpuFramesInFlight = frames;
+    }
+    if (arg == '--no-layer-scale') MovingScale.throughLayer = false;
+  }
+}
+
+/// How long a scripted run waits after its scenario ends before it quits,
+/// so that the last frame it captured is on disk.
+const Duration _lastFrameWriteTime = Duration(milliseconds: 900);
+
+/// Ends a scripted run whose game never started. Nothing that would end it
+/// can still happen (no first frame, so no captures, and the scenario never
+/// finishes), and the exit code tells the script that it failed.
+Future<void> _failScriptedRun(String message) async {
+  stderr.writeln(message);
+  try {
+    await FrameStats.finish();
+    await stdout.flush();
+    await stderr.flush();
+  } finally {
+    exit(1);
+  }
+}
+
+/// With --render-stats the renderer's passes are logged on every frame whose
+/// number divides by this, which is every two seconds at 144 frames a second.
+const int _renderStatsLogEveryFrames = 288;
+
+/// Has [FrameStats] tag every frame with the game phase, the delta time the
+/// game was given and what the 3D renderer did.
+void _reportGameToFrameStats(
+  SlingshotGame game, {
+  required bool logsRenderPasses,
+}) {
+  // The scenario runner listens to the game's frames already: keep it.
+  final scenarioOnFrame = game.onFrame;
+  game.onFrame = (dt) {
+    scenarioOnFrame?.call(dt);
+    FrameStats.recordGameDt(dt);
+  };
+  FrameStats.describePhase = () => game.paused ? 'paused' : game.phase.name;
+  FrameStats.heldFrameCount = () => game.scene.pacedFrameCount;
+  var lastReportedFrameIndex = -1;
+  FrameStats.onEndOfFrame = () {
+    final frame = game.scene.renderStats.latest;
+    if (frame == null || frame.frameIndex == lastReportedFrameIndex) return;
+    lastReportedFrameIndex = frame.frameIndex;
+    if (logsRenderPasses &&
+        frame.frameIndex % _renderStatsLogEveryFrames == 0) {
+      _logRenderPasses(frame, phaseName: game.phase.name);
+    }
+    _reportRenderWork(frame);
+  };
+}
+
+void _logRenderPasses(RenderFrameStats frame, {required String phaseName}) {
+  debugPrint(
+    '[render-stats] $phaseName cpu ${frame.cpuMicros} us, '
+    '${frame.counters.toJson()}',
+  );
+  for (final view in frame.views) {
+    for (final pass in view.passes) {
+      final counters = pass.counters;
+      debugPrint(
+        '[render-stats]   ${pass.name.padRight(14)} '
+        '${pass.cpuMicros.toString().padLeft(5)} us  draws ${counters.draws} '
+        'instances ${counters.instances} submitted ${counters.submitted} '
+        'culled ${counters.culled} binds ${counters.pipelineBinds} '
+        'batches ${counters.batches} (${counters.batchedItems} items)',
+      );
+    }
+  }
+}
+
+/// Reports what the 3D renderer did for [frame]: the time the UI thread
+/// spent encoding each pass, the draw calls, and any pipeline built on the
+/// spot (a first-use shader compile, which is a hitch).
+void _reportRenderWork(RenderFrameStats frame) {
+  FrameStats.cost('render', frame.cpuMicros);
+  FrameStats.count('draws', frame.counters.draws);
+  for (final view in frame.views) {
+    for (final pass in view.passes) {
+      FrameStats.cost('pass:${pass.name}', pass.cpuMicros);
+    }
+  }
+  final pipelineBuilds = frame.counters.pipelineBuilds;
+  if (pipelineBuilds > 0) {
+    FrameStats.count('pipelineBuilds', pipelineBuilds);
+    FrameStats.mark('pipeline built x$pipelineBuilds');
   }
 }

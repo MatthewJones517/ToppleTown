@@ -1,4 +1,9 @@
 /// Pure-data description of a level. No engine types beyond vector_math.
+///
+/// World conventions (meters, +Y up, right-handed):
+/// the slingshot base is at the origin, shots travel toward -Z, structures
+/// stand roughly at z in [-34, -18] and x in [-8, 8], the ground is the
+/// plane y = 0, and the gameplay camera looks toward -Z from the +Z side.
 library;
 
 import 'dart:math' as math;
@@ -7,10 +12,8 @@ import 'package:vector_math/vector_math.dart' as vm;
 
 import 'catalog.dart';
 
-/// World conventions (meters, +Y up, right-handed):
-/// the slingshot base is at the origin, shots travel toward -Z, structures
-/// stand roughly at z in [-34, -18] and x in [-8, 8], the ground is the
-/// plane y = 0, and the gameplay camera looks toward -Z from the +Z side.
+/// One block of a level: which kind, where its center is and how it is
+/// turned.
 class BlockSpec {
   BlockSpec(this.kind, this.position, {vm.Quaternion? rotation})
     : rotation = rotation ?? vm.Quaternion.identity();
@@ -27,12 +30,12 @@ class BlockSpec {
     double pitch = 0,
     double roll = 0,
   }) {
-    const d2r = math.pi / 180;
-    final q =
-        vm.Quaternion.axisAngle(vm.Vector3(0, 1, 0), yaw * d2r) *
-        vm.Quaternion.axisAngle(vm.Vector3(1, 0, 0), pitch * d2r) *
-        vm.Quaternion.axisAngle(vm.Vector3(0, 0, 1), roll * d2r);
-    return BlockSpec(kind, vm.Vector3(x, y, z), rotation: q);
+    const degreesToRadians = math.pi / 180;
+    final rotation =
+        vm.Quaternion.axisAngle(vm.Vector3(0, 1, 0), yaw * degreesToRadians) *
+        vm.Quaternion.axisAngle(vm.Vector3(1, 0, 0), pitch * degreesToRadians) *
+        vm.Quaternion.axisAngle(vm.Vector3(0, 0, 1), roll * degreesToRadians);
+    return BlockSpec(kind, vm.Vector3(x, y, z), rotation: rotation);
   }
 
   final BlockKind kind;
@@ -42,6 +45,8 @@ class BlockSpec {
   final vm.Quaternion rotation;
 }
 
+/// One villager of a level: which kind, where it stands and which way it
+/// faces.
 class VillagerSpec {
   VillagerSpec(this.kind, this.position, {this.yawDegrees = 0});
 
@@ -55,14 +60,22 @@ class VillagerSpec {
   final double yawDegrees;
 }
 
+/// One piece of immovable level furniture (see [StaticKind]).
 class StaticSpec {
   StaticSpec(this.kind, this.position, {this.yawDegrees = 0});
 
   final StaticKind kind;
+
+  /// World position of the node origin (for a cliff, the center of its
+  /// flat top).
   final vm.Vector3 position;
+
+  /// A turn about the upright (+Y) axis.
   final double yawDegrees;
 }
 
+/// A whole level: what stands in it, how many rocks the player gets and
+/// where the camera looks.
 class LevelSpec {
   LevelSpec({
     required this.id,

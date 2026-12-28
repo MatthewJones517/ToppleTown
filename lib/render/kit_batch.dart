@@ -17,11 +17,16 @@ class KitBatch {
   }) : node = Node(name: 'batch_$id') {
     final parts = kit.parts(id);
     if (parts.isEmpty) {
-      debugPrint('[render] WARNING: no model "$id"; leaving it out of the stage');
+      debugPrint(
+        '[render] WARNING: no model "$id"; leaving it out of the stage',
+      );
     }
     for (final part in parts) {
       if (part.isOutline && !outlines) continue;
-      final mesh = InstancedMesh(geometry: part.geometry, material: part.material);
+      final mesh = InstancedMesh(
+        geometry: part.geometry,
+        material: part.material,
+      );
       final child = Node(name: '${id}_${_parts.length}')
         ..addComponent(InstancedMeshComponent(mesh))
         ..shadowStatic = true
@@ -38,20 +43,23 @@ class KitBatch {
   /// Parent of the batch's draws. Add it to the scene once.
   final Node node;
 
+  /// One instanced draw per piece of the model, with that piece's placement
+  /// inside the model.
   final List<(InstancedMesh, vm.Matrix4)> _parts = [];
-  int _count = 0;
+  int _copyCount = 0;
 
-  int get count => _count;
+  /// How many copies have been added.
+  int get count => _copyCount;
 
   bool get isEmpty => _parts.isEmpty;
 
   /// Adds one copy at [transform], tinted by [color] (linear, multiplies the
   /// model's own colors).
   void add(vm.Matrix4 transform, {vm.Vector4? color}) {
-    for (final (mesh, local) in _parts) {
-      mesh.addInstance(transform * local, color: color);
+    for (final (mesh, placementInModel) in _parts) {
+      mesh.addInstance(transform * placementInModel, color: color);
     }
-    _count++;
+    _copyCount++;
   }
 
   /// Adds one copy standing at ([x], [y], [z]), turned by [yaw] radians

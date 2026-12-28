@@ -15,33 +15,55 @@ import 'package:flutter/widgets.dart';
 
 import 'frame_stats.dart';
 
+/// One entry of a --tap argument: which widget to tap, and when.
+typedef _ScriptedTap = ({String key, double seconds});
+
 abstract final class UiTaps {
-  static const _prefix = '--tap=';
+  static const _argumentPrefix = '--tap=';
+
+  /// Every scripted tap is a pointer of its own, numbered upward from here.
+  /// Flutter numbers the real ones from 1, so these stay clear of them.
+  static const int _firstPointerId = 90;
+
+  /// How long each tap holds the pointer down.
+  static const Duration _holdDuration = Duration(milliseconds: 70);
 
   /// Starts the clock for every --tap entry in [arguments].
   static void schedule(List<String> arguments) {
-    var pointer = 90;
-    for (final argument in arguments) {
-      if (!argument.startsWith(_prefix)) continue;
-      for (final entry in argument.substring(_prefix.length).split(':')) {
-        final at = entry.lastIndexOf('@');
-        final seconds = at < 0 ? null : double.tryParse(entry.substring(at + 1));
-        if (seconds == null) {
-          debugPrint('[tap] cannot read "$entry"');
-          continue;
-        }
-        final key = entry.substring(0, at);
-        final id = pointer++;
-        Timer(
-          Duration(milliseconds: (seconds * 1000).round()),
-          () => _tap(key, id),
-        );
+    var nextPointerId = _firstPointerId;
+    for (final entry in _entriesIn(arguments)) {
+      final tap = _parseEntry(entry);
+      if (tap == null) {
+        debugPrint('[tap] cannot read "$entry"');
+        continue;
       }
+      final pointerId = nextPointerId++;
+      Timer(
+        Duration(milliseconds: (tap.seconds * 1000).round()),
+        () => _tap(tap.key, pointerId),
+      );
     }
   }
 
-  static void _tap(String key, int pointer) {
-    final box = _find(key);
+  /// The KEY@SECONDS entries of every --tap argument, in the order given.
+  static List<String> _entriesIn(List<String> arguments) => [
+    for (final argument in arguments)
+      if (argument.startsWith(_argumentPrefix))
+        ...argument.substring(_argumentPrefix.length).split(':'),
+  ];
+
+  /// Reads one KEY@SECONDS entry, or returns null if it is not one.
+  static _ScriptedTap? _parseEntry(String entry) {
+    final atSignIndex = entry.lastIndexOf('@');
+    if (atSignIndex < 0) return null;
+    final seconds = double.tryParse(entry.substring(atSignIndex + 1));
+    if (seconds == null) return null;
+    return (key: entry.substring(0, atSignIndex), seconds: seconds);
+  }
+
+  /// Presses the middle of the widget with [key] and lets go a moment later.
+  static void _tap(String key, int pointerId) {
+    final box = _findRenderBox(key);
     if (box == null) {
       debugPrint('[tap] no widget with key $key on screen');
       return;
@@ -50,25 +72,28 @@ abstract final class UiTaps {
     debugPrint('[tap] $key at $position');
     FrameStats.mark('tap:$key');
     GestureBinding.instance.handlePointerEvent(
-      PointerDownEvent(pointer: pointer, position: position),
+      PointerDownEvent(pointer: pointerId, position: position),
     );
-    Timer(const Duration(milliseconds: 70), () {
+    Timer(_holdDuration, () {
       FrameStats.mark('release:$key');
       GestureBinding.instance.handlePointerEvent(
-        PointerUpEvent(pointer: pointer, position: position),
+        PointerUpEvent(pointer: pointerId, position: position),
       );
     });
   }
 
-  static RenderBox? _find(String key) {
+  /// The first laid-out widget on screen whose key is a ValueKey of [key].
+  static RenderBox? _findRenderBox(String key) {
     RenderBox? found;
     void visit(Element element) {
       if (found != null) return;
       final widgetKey = element.widget.key;
       if (widgetKey is ValueKey<String> && widgetKey.value == key) {
-        final object = element.renderObject;
-        if (object is RenderBox && object.attached && object.hasSize) {
-          found = object;
+        final renderObject = element.renderObject;
+        if (renderObject is RenderBox &&
+            renderObject.attached &&
+            renderObject.hasSize) {
+          found = renderObject;
           return;
         }
       }

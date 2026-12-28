@@ -12,13 +12,14 @@ import 'package:vector_math/vector_math.dart' as vm;
 import 'contract/catalog.dart';
 import 'contract/visuals.dart';
 
-PhysicallyBasedMaterial _flat(
-  double r,
-  double g,
-  double b, {
+/// A plain, non-metallic material of one color.
+PhysicallyBasedMaterial _flatMaterial(
+  double red,
+  double green,
+  double blue, {
   double roughness = 0.8,
 }) => PhysicallyBasedMaterial()
-  ..baseColorFactor = vm.Vector4(r, g, b, 1)
+  ..baseColorFactor = vm.Vector4(red, green, blue, 1)
   ..metallicFactor = 0
   ..roughnessFactor = roughness;
 
@@ -52,10 +53,10 @@ class PlaceholderVisuals implements GameVisuals {
   Future<void> load({void Function(double progress)? onProgress}) async {
     onProgress?.call(0);
     _blockMaterials = {
-      BlockMaterial.wood: _flat(0.72, 0.38, 0.12),
-      BlockMaterial.stone: _flat(0.37, 0.46, 0.58, roughness: 0.9),
-      BlockMaterial.glass: _flat(0.27, 0.77, 0.60, roughness: 0.15),
-      BlockMaterial.tnt: _flat(0.78, 0.05, 0.03, roughness: 0.6),
+      BlockMaterial.wood: _flatMaterial(0.72, 0.38, 0.12),
+      BlockMaterial.stone: _flatMaterial(0.37, 0.46, 0.58, roughness: 0.9),
+      BlockMaterial.glass: _flatMaterial(0.27, 0.77, 0.60, roughness: 0.15),
+      BlockMaterial.tnt: _flatMaterial(0.78, 0.05, 0.03, roughness: 0.6),
     };
     _blockParts = {
       for (final kind in BlockKind.values)
@@ -80,40 +81,40 @@ class PlaceholderVisuals implements GameVisuals {
       radialSegments: 12,
     );
     _villagerMaterials = {
-      VillagerKind.farmer: _flat(0.05, 0.21, 0.69),
-      VillagerKind.knight: _flat(0.45, 0.50, 0.58, roughness: 0.4),
-      VillagerKind.king: _flat(0.20, 0.06, 0.55),
-      VillagerKind.jester: _flat(0.02, 0.46, 0.42),
+      VillagerKind.farmer: _flatMaterial(0.05, 0.21, 0.69),
+      VillagerKind.knight: _flatMaterial(0.45, 0.50, 0.58, roughness: 0.4),
+      VillagerKind.king: _flatMaterial(0.20, 0.06, 0.55),
+      VillagerKind.jester: _flatMaterial(0.02, 0.46, 0.42),
     };
     _faceMaterials = {
-      VillagerFace.idle: _flat(1.0, 0.61, 0.35),
-      VillagerFace.scared: _flat(1.0, 0.85, 0.05),
-      VillagerFace.ko: _flat(0.85, 0.04, 0.04),
+      VillagerFace.idle: _flatMaterial(1.0, 0.61, 0.35),
+      VillagerFace.scared: _flatMaterial(1.0, 0.85, 0.05),
+      VillagerFace.knockedOut: _flatMaterial(0.85, 0.04, 0.04),
     };
     _rockGeometry = SphereGeometry(radius: rockRadius, segments: 16, rings: 10);
     _rockMaterials = [
-      _flat(0.20, 0.17, 0.14, roughness: 0.9),
-      _flat(0.26, 0.24, 0.22, roughness: 0.9),
-      _flat(0.16, 0.15, 0.17, roughness: 0.9),
+      _flatMaterial(0.20, 0.17, 0.14, roughness: 0.9),
+      _flatMaterial(0.26, 0.24, 0.22, roughness: 0.9),
+      _flatMaterial(0.16, 0.15, 0.17, roughness: 0.9),
     ];
     _unitSphere = SphereGeometry(radius: 0.5, segments: 12, rings: 8);
     _unitCube = CuboidGeometry(vm.Vector3(1, 1, 1));
-    _woodDark = _flat(0.40, 0.13, 0.03);
-    _band = _flat(0.72, 0.51, 0.22, roughness: 0.9);
-    _leather = _flat(0.26, 0.07, 0.02, roughness: 0.7);
-    _cliffRock = _flat(0.30, 0.25, 0.22, roughness: 0.95);
-    _grass = _flat(0.20, 0.42, 0.12, roughness: 0.95);
-    UnlitMaterial unlit(double r, double g, double b) =>
-        UnlitMaterial()..baseColorFactor = vm.Vector4(r, g, b, 1);
+    _woodDark = _flatMaterial(0.40, 0.13, 0.03);
+    _band = _flatMaterial(0.72, 0.51, 0.22, roughness: 0.9);
+    _leather = _flatMaterial(0.26, 0.07, 0.02, roughness: 0.7);
+    _cliffRock = _flatMaterial(0.30, 0.25, 0.22, roughness: 0.95);
+    _grass = _flatMaterial(0.20, 0.42, 0.12, roughness: 0.95);
+    UnlitMaterial unlitMaterial(double red, double green, double blue) =>
+        UnlitMaterial()..baseColorFactor = vm.Vector4(red, green, blue, 1);
     _puffMaterials = {
-      _PuffColor.white: unlit(1, 1, 1),
-      _PuffColor.dust: unlit(0.62, 0.52, 0.38),
-      _PuffColor.glass: unlit(0.56, 0.94, 0.81),
-      _PuffColor.fire: unlit(1.0, 0.45, 0.05),
-      _PuffColor.flash: unlit(1.0, 0.9, 0.4),
-      _PuffColor.party: unlit(1.0, 0.3, 0.6),
+      _PuffColor.white: unlitMaterial(1, 1, 1),
+      _PuffColor.dust: unlitMaterial(0.62, 0.52, 0.38),
+      _PuffColor.glass: unlitMaterial(0.56, 0.94, 0.81),
+      _PuffColor.fire: unlitMaterial(1.0, 0.45, 0.05),
+      _PuffColor.flash: unlitMaterial(1.0, 0.9, 0.4),
+      _PuffColor.party: unlitMaterial(1.0, 0.3, 0.6),
     };
-    _dotMaterial = unlit(1, 1, 1);
+    _dotMaterial = unlitMaterial(1, 1, 1);
     onProgress?.call(1);
   }
 
@@ -243,16 +244,22 @@ class PlaceholderVisuals implements GameVisuals {
 
   // ------------------------------------------------------------- effects
 
-  void _puff(
+  /// More puffs than this at once and new ones are dropped.
+  static const int _maxPuffs = 80;
+
+  /// Adds a ball of [color] at [position] that pops out to [size], shrinks
+  /// away over [lifeSeconds] and moves by [drift] every second meanwhile.
+  /// With [delaySeconds] it appears that much later.
+  void _addPuff(
     vm.Vector3 position,
     double size,
     _PuffColor color, {
-    double seconds = 0.35,
+    double lifeSeconds = 0.35,
     vm.Vector3? drift,
-    double delay = 0,
+    double delaySeconds = 0,
   }) {
     final scene = _scene;
-    if (scene == null || _puffs.length > 80) return;
+    if (scene == null || _puffs.length > _maxPuffs) return;
     final node = _puffPool.isNotEmpty
         ? _puffPool.removeLast()
         : Node(name: 'puff');
@@ -264,35 +271,39 @@ class PlaceholderVisuals implements GameVisuals {
         node,
         position.clone(),
         size,
-        seconds,
+        lifeSeconds,
         drift ?? vm.Vector3.zero(),
-        -delay,
+        -delaySeconds,
       ),
     );
   }
 
-  vm.Vector3 _scatter(double spread) => vm.Vector3(
+  /// A random offset within [spread] to either side and a little upward.
+  vm.Vector3 _randomOffset(double spread) => vm.Vector3(
     (_random.nextDouble() - 0.5) * spread,
     _random.nextDouble() * spread * 0.6,
     (_random.nextDouble() - 0.5) * spread,
   );
 
+  /// A slower hit than this raises no dust.
+  static const int _minDustImpactSpeed = 5;
+
   @override
   void impact(vm.Vector3 position, double speed, BlockMaterial? material) {
-    if (speed < 5) return;
-    _puff(position, 0.25 + speed * 0.025, _PuffColor.dust, seconds: 0.3);
+    if (speed < _minDustImpactSpeed) return;
+    _addPuff(position, 0.25 + speed * 0.025, _PuffColor.dust, lifeSeconds: 0.3);
   }
 
   @override
   void blockShattered(BlockKind kind, vm.Matrix4 worldTransform) {
     final center = worldTransform.getTranslation();
     for (var i = 0; i < 7; i++) {
-      final offset = _scatter(kind.width);
-      _puff(
+      final offset = _randomOffset(kind.width);
+      _addPuff(
         center + offset,
         0.25,
         _PuffColor.glass,
-        seconds: 0.45,
+        lifeSeconds: 0.45,
         drift: offset * 3,
       );
     }
@@ -300,14 +311,14 @@ class PlaceholderVisuals implements GameVisuals {
 
   @override
   void villagerPoof(vm.Vector3 position) {
-    _puff(position, 1.1, _PuffColor.white, seconds: 0.4);
+    _addPuff(position, 1.1, _PuffColor.white, lifeSeconds: 0.4);
     for (var i = 0; i < 5; i++) {
-      final offset = _scatter(0.8);
-      _puff(
+      final offset = _randomOffset(0.8);
+      _addPuff(
         position + offset,
         0.4,
         _PuffColor.white,
-        seconds: 0.5,
+        lifeSeconds: 0.5,
         drift: offset * 2.5,
       );
     }
@@ -315,15 +326,15 @@ class PlaceholderVisuals implements GameVisuals {
 
   @override
   void explosion(vm.Vector3 position, double radius) {
-    _puff(position, radius * 1.1, _PuffColor.flash, seconds: 0.22);
-    _puff(position, radius * 0.9, _PuffColor.fire, seconds: 0.5);
+    _addPuff(position, radius * 1.1, _PuffColor.flash, lifeSeconds: 0.22);
+    _addPuff(position, radius * 0.9, _PuffColor.fire, lifeSeconds: 0.5);
     for (var i = 0; i < 8; i++) {
-      final offset = _scatter(radius);
-      _puff(
+      final offset = _randomOffset(radius);
+      _addPuff(
         position + offset * 0.4,
         0.7,
         _PuffColor.fire,
-        seconds: 0.6,
+        lifeSeconds: 0.6,
         drift: offset * 2,
       );
     }
@@ -335,14 +346,14 @@ class PlaceholderVisuals implements GameVisuals {
   @override
   void celebrate(vm.Vector3 position) {
     for (var i = 0; i < 16; i++) {
-      final offset = _scatter(8)..y += 3;
-      _puff(
+      final offset = _randomOffset(8)..y += 3;
+      _addPuff(
         position + offset,
         0.7,
         i.isEven ? _PuffColor.party : _PuffColor.flash,
-        seconds: 0.7,
+        lifeSeconds: 0.7,
         drift: vm.Vector3(0, 1.5, 0),
-        delay: i * 0.09,
+        delaySeconds: i * 0.09,
       );
     }
   }
@@ -356,20 +367,21 @@ class PlaceholderVisuals implements GameVisuals {
     _slingshot?.update(dt);
     for (var i = _puffs.length - 1; i >= 0; i--) {
       final puff = _puffs[i];
-      puff.age += dt;
-      if (puff.age < 0) continue;
-      final t = puff.age / puff.seconds;
-      if (t >= 1) {
+      puff.ageSeconds += dt;
+      final isStillDelayed = puff.ageSeconds < 0;
+      if (isStillDelayed) continue;
+      final lifeShare = puff.ageSeconds / puff.lifeSeconds;
+      if (lifeShare >= 1) {
         puff.node.detach();
         _puffPool.add(puff.node);
         _puffs.removeAt(i);
         continue;
       }
       // Pop out fast, shrink away.
-      final scale = puff.size * math.sin(math.pi * math.pow(t, 0.6));
+      final scale = puff.size * math.sin(math.pi * math.pow(lifeShare, 0.6));
       puff.node.visible = true;
       puff.node.localTransform = vm.Matrix4.compose(
-        puff.position + puff.drift * puff.age,
+        puff.position + puff.drift * puff.ageSeconds,
         vm.Quaternion.identity(),
         vm.Vector3.all(math.max(scale, 0.001)),
       );
@@ -385,6 +397,7 @@ class PlaceholderVisuals implements GameVisuals {
   }
 }
 
+/// One piece of a block's shape and where it sits within the block.
 class _Part {
   _Part(this.geometry, this.transform);
   final Geometry geometry;
@@ -393,21 +406,26 @@ class _Part {
 
 enum _PuffColor { white, dust, glass, fire, flash, party }
 
+/// One ball of an effect: it pops out, shrinks away and is gone.
 class _Puff {
   _Puff(
     this.node,
     this.position,
     this.size,
-    this.seconds,
+    this.lifeSeconds,
     this.drift,
-    this.age,
+    this.ageSeconds,
   );
   final Node node;
   final vm.Vector3 position;
   final double size;
-  final double seconds;
+  final double lifeSeconds;
+
+  /// How far it moves every second.
   final vm.Vector3 drift;
-  double age;
+
+  /// Below zero while a delayed puff waits to appear.
+  double ageSeconds;
 }
 
 class _PlaceholderVillager implements VillagerVisual {
@@ -453,13 +471,21 @@ class _PlaceholderSlingshot implements SlingshotVisual {
     Material band,
     Material leather,
   ) : node = Node(name: 'slingshot') {
-    void beam(double x, double y, double z, double w, double h, double d) {
+    /// Adds a wooden box centered on ([x], [y], [z]).
+    void addBeam(
+      double x,
+      double y,
+      double z,
+      double width,
+      double height,
+      double depth,
+    ) {
       node.add(
         Node(
           localTransform: vm.Matrix4.compose(
             vm.Vector3(x, y, z),
             vm.Quaternion.identity(),
-            vm.Vector3(w, h, d),
+            vm.Vector3(width, height, depth),
           ),
           mesh: Mesh(cube, wood),
         ),
@@ -467,10 +493,10 @@ class _PlaceholderSlingshot implements SlingshotVisual {
     }
 
     // Sizes differ on purpose so no two faces share a plane (z-fighting).
-    beam(0, 0.925, 0, 0.36, 1.85, 0.36); // post
-    beam(0, 2.0, 0, 1.84, 0.3, 0.3); // crossbar
-    beam(-0.75, 2.575, 0, 0.26, 0.85, 0.26); // left prong
-    beam(0.75, 2.575, 0, 0.26, 0.85, 0.26); // right prong
+    addBeam(0, 0.925, 0, 0.36, 1.85, 0.36); // post
+    addBeam(0, 2.0, 0, 1.84, 0.3, 0.3); // crossbar
+    addBeam(-0.75, 2.575, 0, 0.26, 0.85, 0.26); // left prong
+    addBeam(0.75, 2.575, 0, 0.26, 0.85, 0.26); // right prong
     _bandLeft = Node(mesh: Mesh(cube, band));
     _bandRight = Node(mesh: Mesh(cube, band));
     _pouchNode = Node(mesh: Mesh(cube, leather));
@@ -479,7 +505,7 @@ class _PlaceholderSlingshot implements SlingshotVisual {
       ..add(_bandRight)
       ..add(_pouchNode);
     _pouch.setFrom(restPosition);
-    _apply();
+    _updateNodes();
   }
 
   @override
@@ -491,7 +517,7 @@ class _PlaceholderSlingshot implements SlingshotVisual {
 
   final vm.Vector3 _pouch = vm.Vector3.zero();
   final vm.Vector3 _velocity = vm.Vector3.zero();
-  bool _springing = false;
+  bool _isSpringing = false;
 
   @override
   vm.Vector3 get restPosition => vm.Vector3(0, 2.92, 0.32);
@@ -504,49 +530,61 @@ class _PlaceholderSlingshot implements SlingshotVisual {
 
   @override
   void setPull(vm.Vector3 pouchPosition) {
-    _springing = false;
+    _isSpringing = false;
     _pouch.setFrom(pouchPosition);
-    _apply();
+    _updateNodes();
   }
+
+  /// The speed the pouch is let go with, for every meter it was pulled.
+  static const double _releaseSpeedPerMeter = 30;
 
   @override
   void release() {
     // Snap forward from wherever the pouch is and ring a little.
-    _velocity.setFrom((restPosition - _pouch) * 30);
-    _springing = true;
+    _velocity.setFrom((restPosition - _pouch) * _releaseSpeedPerMeter);
+    _isSpringing = true;
   }
 
   @override
   void reset() {
-    _springing = false;
+    _isSpringing = false;
     _pouch.setFrom(restPosition);
-    _apply();
+    _updateNodes();
   }
 
+  /// After a release: lets the pouch spring back to its rest and ring out.
   void update(double dt) {
-    if (!_springing || dt <= 0) return;
+    if (!_isSpringing || dt <= 0) return;
     const stiffness = 900.0;
     const damping = 14.0;
+    // The spring is stiff, so it is advanced in small steps, and a long
+    // frame counts for no more than this.
+    const maxFrameSeconds = 0.05;
+    const maxStepSeconds = 1 / 240;
     final rest = restPosition;
-    var remaining = math.min(dt, 0.05);
-    while (remaining > 0) {
-      final h = math.min(remaining, 1 / 240);
-      remaining -= h;
+    var remainingSeconds = math.min(dt, maxFrameSeconds);
+    while (remainingSeconds > 0) {
+      final stepSeconds = math.min(remainingSeconds, maxStepSeconds);
+      remainingSeconds -= stepSeconds;
       _velocity
-        ..add((rest - _pouch) * (stiffness * h))
-        ..scale(1 - damping * h);
-      _pouch.add(_velocity * h);
+        ..add((rest - _pouch) * (stiffness * stepSeconds))
+        ..scale(1 - damping * stepSeconds);
+      _pouch.add(_velocity * stepSeconds);
     }
-    if (_velocity.length2 < 0.01 && _pouch.distanceToSquared(rest) < 1e-4) {
-      _springing = false;
+    final hasComeToRest =
+        _velocity.length2 < 0.01 && _pouch.distanceToSquared(rest) < 1e-4;
+    if (hasComeToRest) {
+      _isSpringing = false;
       _pouch.setFrom(rest);
     }
-    _apply();
+    _updateNodes();
   }
 
-  void _apply() {
-    _stretch(_bandLeft, tipLeft, _pouch + vm.Vector3(-0.2, 0, 0));
-    _stretch(_bandRight, tipRight, _pouch + vm.Vector3(0.2, 0, 0));
+  /// Puts the pouch where it is pulled to and runs a band to it from each
+  /// tip of the fork.
+  void _updateNodes() {
+    _stretchBand(_bandLeft, tipLeft, _pouch + vm.Vector3(-0.2, 0, 0));
+    _stretchBand(_bandRight, tipRight, _pouch + vm.Vector3(0.2, 0, 0));
     _pouchNode.localTransform = vm.Matrix4.compose(
       _pouch,
       vm.Quaternion.identity(),
@@ -554,20 +592,34 @@ class _PlaceholderSlingshot implements SlingshotVisual {
     );
   }
 
-  static void _stretch(Node band, vm.Vector3 from, vm.Vector3 to) {
+  /// Turns and scales the unit cube of [band] into a thin bar that runs
+  /// from [from] to [to].
+  static void _stretchBand(Node band, vm.Vector3 from, vm.Vector3 to) {
     const thickness = 0.07;
     final along = to - from;
     final length = math.max(along.length, 1e-4);
-    final z = along / length;
-    var x = vm.Vector3(0, 1, 0).cross(z);
-    if (x.length2 < 1e-8) x = vm.Vector3(1, 0, 0);
-    x.normalize();
-    final y = z.cross(x);
+    // The bar's own axes: z runs along it, x and y across it.
+    final zAxis = along / length;
+    var xAxis = vm.Vector3(0, 1, 0).cross(zAxis);
+    // A band that runs straight up has no sideways to speak of: pick one.
+    if (xAxis.length2 < 1e-8) xAxis = vm.Vector3(1, 0, 0);
+    xAxis.normalize();
+    final yAxis = zAxis.cross(xAxis);
     final middle = (from + to) * 0.5;
     band.localTransform = vm.Matrix4.columns(
-      vm.Vector4(x.x * thickness, x.y * thickness, x.z * thickness, 0),
-      vm.Vector4(y.x * thickness, y.y * thickness, y.z * thickness, 0),
-      vm.Vector4(z.x * length, z.y * length, z.z * length, 0),
+      vm.Vector4(
+        xAxis.x * thickness,
+        xAxis.y * thickness,
+        xAxis.z * thickness,
+        0,
+      ),
+      vm.Vector4(
+        yAxis.x * thickness,
+        yAxis.y * thickness,
+        yAxis.z * thickness,
+        0,
+      ),
+      vm.Vector4(zAxis.x * length, zAxis.y * length, zAxis.z * length, 0),
       vm.Vector4(middle.x, middle.y, middle.z, 1),
     );
   }
@@ -650,15 +702,16 @@ class _PlaceholderTrajectory implements TrajectoryVisual {
     // The first point is the rock itself.
     for (var i = 0; i < _maxDots; i++) {
       final dot = _dots[i];
-      final index = i + 1;
-      if (index >= points.length) {
+      final pointIndex = i + 1;
+      if (pointIndex >= points.length) {
         dot.visible = false;
         continue;
       }
-      final size = 0.2 * (1 - 0.6 * index / points.length);
+      // The dots get smaller along the arc.
+      final size = 0.2 * (1 - 0.6 * pointIndex / points.length);
       dot.visible = true;
       dot.localTransform = vm.Matrix4.compose(
-        points[index],
+        points[pointIndex],
         vm.Quaternion.identity(),
         vm.Vector3.all(size),
       );

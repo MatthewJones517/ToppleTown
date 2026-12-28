@@ -74,9 +74,10 @@ class SfxMix {
   /// Sounds this one cuts short (with a short fade) when it starts.
   final List<Sfx> chokes;
 
-  bool get positional => channel == AudioChannel.world;
+  bool get isPositional => channel == AudioChannel.world;
 }
 
+/// The mixing table of the one-shots.
 SfxMix sfxMix(Sfx sfx) => switch (sfx) {
   Sfx.slingStretch => const SfxMix(
     SfxFamily.slingStretch,
@@ -205,6 +206,7 @@ class LoopMix {
   final Duration retuneFade;
 }
 
+/// The mixing table of the loops.
 LoopMix loopMix(SfxLoop loop) => switch (loop) {
   SfxLoop.rockWhoosh => const LoopMix(
     gain: 0.60,
@@ -250,9 +252,10 @@ abstract final class MixLimits {
   static const Duration stealFade = Duration(milliseconds: 15);
   static const Duration chokeFade = Duration(milliseconds: 40);
 
-  /// A play quieter than this is not worth a voice.
-  static const double silence = 0.001;
+  /// A play quieter than this (as a linear gain) is not worth a voice.
+  static const double silenceThreshold = 0.001;
 
+  /// Every playback rate is kept inside this range.
   static const double minPitch = 0.25;
   static const double maxPitch = 4.0;
 
@@ -283,28 +286,39 @@ abstract final class WorldFalloff {
   static const double minDistance = 8;
   static const double maxDistance = 100;
 
-  /// The gain of a world sound [distance] meters from the listener.
-  static double gainAt(double distance) {
-    final d = distance.clamp(minDistance, maxDistance);
-    return 1 - (d - minDistance) / (maxDistance - minDistance);
+  /// The gain of a world sound [distanceMeters] from the listener.
+  static double gainAt(double distanceMeters) {
+    final distanceOnSlope = distanceMeters.clamp(minDistance, maxDistance);
+    return 1 - (distanceOnSlope - minDistance) / (maxDistance - minDistance);
   }
 }
 
-/// The gain of a new voice when [liveVoices] of its family already sound.
+/// The gain of a new voice when [liveVoiceCount] voices of its family
+/// already sound.
 ///
 /// Uncorrelated voices add in power, so n equal voices are sqrt(n) times as
 /// loud as one. This turns each newcomer down by about that much, scaled by
 /// [crowding]: the sum of a crowd grows slowly instead of clipping.
-double crowdGain(int liveVoices, double crowding) =>
-    liveVoices <= 0 || crowding <= 0
+double crowdGain(int liveVoiceCount, double crowding) =>
+    liveVoiceCount <= 0 || crowding <= 0
     ? 1
-    : 1 / math.sqrt(1 + crowding * liveVoices);
+    : 1 / math.sqrt(1 + crowding * liveVoiceCount);
 
-/// Picks one of [count] variations at random, never [last] again (the index
-/// played before, or -1 for none) while there is another to choose.
-int pickVariation(int count, int last, math.Random random) {
-  if (count <= 1) return 0;
-  if (last < 0 || last >= count) return random.nextInt(count);
-  final pick = random.nextInt(count - 1);
-  return pick >= last ? pick + 1 : pick;
+/// What [pickVariation] takes as the index played before when a sound has
+/// not played yet.
+const int noVariation = -1;
+
+/// Picks one of [variationCount] variations at random, never [lastIndex]
+/// again (the index played before, or [noVariation]) while there is another
+/// to choose.
+int pickVariation(int variationCount, int lastIndex, math.Random random) {
+  if (variationCount <= 1) return 0;
+  final hasLast = lastIndex >= 0 && lastIndex < variationCount;
+  if (!hasLast) return random.nextInt(variationCount);
+  // Draw among the others: the indices from the last one on move up by one,
+  // which leaves it out and keeps the rest equally likely.
+  final indexAmongOthers = random.nextInt(variationCount - 1);
+  return indexAmongOthers >= lastIndex
+      ? indexAmongOthers + 1
+      : indexAmongOthers;
 }

@@ -2,321 +2,381 @@
 in Blender that is (X, Z, Y). Origins sit at the bounding box centre and every
 bevel goes inward so the bounding box is exact."""
 import random
-from math import sin, cos, pi, radians, sqrt
+from math import sin, cos, radians
 
 import bmesh
 from mathutils import Vector, Matrix
 
-from .common import (Asset, new_bm, rbox, loft, prism, shade, paint_faces, paint_layer, xform, bounds)
+from .common import Asset, new_bmesh, beveled_box, loft, prism, paint_faces
 
 
-def rrect(hw, hh, c, csegs=2, grooves=None, gw=0.024, gd=0.013):
-    """CCW rounded rectangle profile with optional V grooves.
-    grooves: {'bottom'|'right'|'top'|'left': [t in 0..1, ...]}"""
+def rounded_rect_profile(half_width, half_height, corner_radius, corner_segments=2, grooves=None,
+                         groove_width=0.024, groove_depth=0.013):
+    """CCW outline of a rounded rectangle, as 2D points, with optional V grooves cut into its sides.
+
+    grooves: {'bottom'|'right'|'top'|'left': [position along that side, 0..1, ...]}"""
     grooves = grooves or {}
-    pts = []
+    points = []
 
-    def side(p0, p1, inward, key):
-        p0 = Vector(p0)
-        p1 = Vector(p1)
+    def add_side(start, end, inward, side_name):
+        start = Vector(start)
+        end = Vector(end)
         inward = Vector(inward)
-        pts.append(p0)
-        d = p1 - p0
-        dn = d.normalized()
-        for t in sorted(grooves.get(key, [])):
-            c0 = p0 + d * t
-            pts.append(c0 - dn * gw / 2)
-            pts.append(c0 + inward * gd)
-            pts.append(c0 + dn * gw / 2)
-        pts.append(p1)
+        points.append(start)
+        span = end - start
+        direction = span.normalized()
+        for fraction in sorted(grooves.get(side_name, [])):
+            groove_center = start + span * fraction
+            points.append(groove_center - direction * groove_width / 2)
+            points.append(groove_center + inward * groove_depth)
+            points.append(groove_center + direction * groove_width / 2)
+        points.append(end)
 
-    def arc(cx, cy, a0):
-        for k in range(1, csegs):
-            a = radians(a0 + 90.0 * k / csegs)
-            pts.append(Vector((cx + c * cos(a), cy + c * sin(a))))
+    def add_corner_arc(center_x, center_y, start_degrees):
+        for k in range(1, corner_segments):
+            angle = radians(start_degrees + 90.0 * k / corner_segments)
+            points.append(Vector((center_x + corner_radius * cos(angle), center_y + corner_radius * sin(angle))))
 
-    side((-hw + c, -hh), (hw - c, -hh), (0, 1), "bottom")
-    arc(hw - c, -hh + c, -90)
-    side((hw, -hh + c), (hw, hh - c), (-1, 0), "right")
-    arc(hw - c, hh - c, 0)
-    side((hw - c, hh), (-hw + c, hh), (0, -1), "top")
-    arc(-hw + c, hh - c, 90)
-    side((-hw, hh - c), (-hw, -hh + c), (1, 0), "left")
-    arc(-hw + c, -hh + c, 180)
-    return pts
+    left, right = -half_width, half_width
+    bottom, top = -half_height, half_height
+    add_side((left + corner_radius, bottom), (right - corner_radius, bottom), (0, 1), "bottom")
+    add_corner_arc(right - corner_radius, bottom + corner_radius, -90)
+    add_side((right, bottom + corner_radius), (right, top - corner_radius), (-1, 0), "right")
+    add_corner_arc(right - corner_radius, top - corner_radius, 0)
+    add_side((right - corner_radius, top), (left + corner_radius, top), (0, -1), "top")
+    add_corner_arc(left + corner_radius, top - corner_radius, 90)
+    add_side((left, top - corner_radius), (left, bottom + corner_radius), (1, 0), "left")
+    add_corner_arc(left + corner_radius, bottom + corner_radius, 180)
+    return points
 
 
-def _wood(asset_id, size, axis, grooves, bevel=0.028, gw=0.024, gd=0.013):
-    """size: glTF (x, y, z). axis: 'x' = grain along glTF X, 'y' = grain along glTF Y (up)."""
-    a = Asset(asset_id, weighted=True)
-    sx, sy, sz = size
-    if axis == "x":
-        length, hw, hh = sx, sz / 2, sy / 2          # profile u -> Blender Y, v -> Blender Z
-        mk = lambda u, v, t: Vector((t, u, v))
+# ----------------------------------------------------------------- wood ----
+def _wood_block(asset_id, size, grain_axis, grooves, bevel=0.028, groove_width=0.024, groove_depth=0.013):
+    """A beam with grooves along the grain and darker end grain on its two ends.
+
+    size: glTF (x, y, z). grain_axis: 'x' = grain along glTF X, 'y' = grain along glTF Y (up).
+    grooves: which sides of the cross-section are grooved, see rounded_rect_profile."""
+    asset = Asset(asset_id, use_weighted_normals=True)
+    size_x, size_y, size_z = size
+    # The cross-section is drawn in profile coordinates (u, v) and placed at positions along the grain.
+    if grain_axis == "x":
+        length, half_width, half_height = size_x, size_z / 2, size_y / 2    # profile u -> Blender Y, v -> Blender Z
+        to_blender = lambda u, v, along_grain: Vector((along_grain, u, v))
     else:
-        length, hw, hh = sy, sx / 2, sz / 2          # profile u -> Blender X, v -> Blender Y
-        mk = lambda u, v, t: Vector((u, v, t))
-    prof = rrect(hw, hh, bevel, 2, grooves, gw, gd)
-    b = bevel
-    su, sv = (hw - b) / hw, (hh - b) / hh
-    hl = length / 2
+        length, half_width, half_height = size_y, size_x / 2, size_z / 2    # profile u -> Blender X, v -> Blender Y
+        to_blender = lambda u, v, along_grain: Vector((u, v, along_grain))
+    profile = rounded_rect_profile(half_width, half_height, bevel, 2, grooves, groove_width, groove_depth)
+    # On the end faces the profile is smaller by the bevel, which chamfers the end edges.
+    end_scale_u, end_scale_v = (half_width - bevel) / half_width, (half_height - bevel) / half_height
+    half_length = length / 2
 
-    def loop(t, ku, kv):
-        return [mk(p.x * ku, p.y * kv, t) for p in prof]
+    def ring(along_grain, scale_u, scale_v):
+        return [to_blender(point.x * scale_u, point.y * scale_v, along_grain) for point in profile]
 
-    s1, s2 = 0.66, 0.34
-    loops = [loop(-hl, su * s2, sv * s2), loop(-hl, su * s1, sv * s1), loop(-hl, su, sv), loop(-hl + b, 1, 1),
-             loop(hl - b, 1, 1), loop(hl, su, sv), loop(hl, su * s1, sv * s1), loop(hl, su * s2, sv * s2)]
-    bm = loft(loops, band_mats=[1, 1, 0, 0, 0, 1, 1], cap_mats=(1, 1),
-              band_paint=[0.80, None, None, None, None, None, 0.80])
-    a.root.add(bm, ["mat_wood_light", "mat_wood_dark"], smooth=40)
-    return a
+    # Each end face is split into concentric bands, the growth rings of the end grain.
+    outer_growth_ring, inner_growth_ring = 0.66, 0.34
+    rings = [ring(-half_length, end_scale_u * inner_growth_ring, end_scale_v * inner_growth_ring),
+             ring(-half_length, end_scale_u * outer_growth_ring, end_scale_v * outer_growth_ring),
+             ring(-half_length, end_scale_u, end_scale_v),
+             ring(-half_length + bevel, 1, 1),
+             ring(half_length - bevel, 1, 1),
+             ring(half_length, end_scale_u, end_scale_v),
+             ring(half_length, end_scale_u * outer_growth_ring, end_scale_v * outer_growth_ring),
+             ring(half_length, end_scale_u * inner_growth_ring, end_scale_v * inner_growth_ring)]
+    light, dark = 0, 1      # indices into the material list below
+    bm = loft(rings, band_material_indices=[dark, dark, light, light, light, dark, dark],
+              cap_material_indices=(dark, dark), band_paint=[0.80, None, None, None, None, None, 0.80])
+    asset.root.add(bm, ["mat_wood_light", "mat_wood_dark"], smooth_angle=40)
+    return asset
+
+
+_PLANK_GROOVES = {"top": [1 / 3, 2 / 3], "bottom": [1 / 3, 2 / 3]}
+_ONE_GROOVE_PER_SIDE = {"top": [0.5], "bottom": [0.5], "left": [0.5], "right": [0.5]}
 
 
 def wood_plank_long():
-    return _wood("block_wood_plank_long", (2.4, 0.2, 0.6), "x", {"top": [1 / 3, 2 / 3], "bottom": [1 / 3, 2 / 3]})
+    return _wood_block("block_wood_plank_long", (2.4, 0.2, 0.6), "x", _PLANK_GROOVES)
 
 
 def wood_plank_short():
-    return _wood("block_wood_plank_short", (1.2, 0.2, 0.6), "x", {"top": [1 / 3, 2 / 3], "bottom": [1 / 3, 2 / 3]})
+    return _wood_block("block_wood_plank_short", (1.2, 0.2, 0.6), "x", _PLANK_GROOVES)
 
 
 def wood_post():
-    g = {"top": [0.5], "bottom": [0.5], "left": [0.5], "right": [0.5]}
-    return _wood("block_wood_post", (0.4, 1.6, 0.4), "y", g)
+    return _wood_block("block_wood_post", (0.4, 1.6, 0.4), "y", _ONE_GROOVE_PER_SIDE)
 
 
 def wood_post_short():
-    g = {"top": [0.5], "bottom": [0.5], "left": [0.5], "right": [0.5]}
-    return _wood("block_wood_post_short", (0.4, 0.8, 0.4), "y", g)
+    return _wood_block("block_wood_post_short", (0.4, 0.8, 0.4), "y", _ONE_GROOVE_PER_SIDE)
 
 
 def wood_cube():
-    g = {"top": [0.5], "bottom": [0.5], "left": [0.5], "right": [0.5]}
-    return _wood("block_wood_cube", (0.6, 0.6, 0.6), "y", g, bevel=0.035, gw=0.03, gd=0.016)
+    return _wood_block("block_wood_cube", (0.6, 0.6, 0.6), "y", _ONE_GROOVE_PER_SIDE, bevel=0.035, groove_width=0.03,
+                       groove_depth=0.016)
 
 
 # ---------------------------------------------------------------- stone ----
-def chip_corners(bm, half, rng, count, dmin=0.07, dmax=0.13, mat=1, skew=(0.5, 1.3)):
-    """Knock off corners with planes; the cuts only ever remove material."""
-    corners = [(sx, sy, sz) for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)]
+def chip_corners(bm, half_size, rng, count, min_depth=0.07, max_depth=0.13, cut_material_index=1,
+                 skew_range=(0.5, 1.3)):
+    """Knock off some corners of a box with planes; the cuts only ever remove material.
+
+    half_size: half the box size per axis. count: how many of the 8 corners, picked by rng.
+    skew_range: each cut plane faces the corner's diagonal, tilted by a random factor per axis from this range."""
+    corners = [(x_sign, y_sign, z_sign) for x_sign in (-1, 1) for y_sign in (-1, 1) for z_sign in (-1, 1)]
     rng.shuffle(corners)
-    for c in corners[:count]:
-        cpos = Vector((c[0] * half[0], c[1] * half[1], c[2] * half[2]))
-        nrm = Vector((c[0] * rng.uniform(*skew), c[1] * rng.uniform(*skew), c[2] * rng.uniform(*skew)))
-        nrm.normalize()
-        depth = rng.uniform(dmin, dmax)
-        res = bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], dist=1e-6,
-                                     plane_co=cpos - nrm * depth, plane_no=nrm, clear_outer=True, clear_inner=False)
-        edges = [e for e in res["geom_cut"] if isinstance(e, bmesh.types.BMEdge)]
-        before = set(bm.faces)
-        bmesh.ops.holes_fill(bm, edges=edges, sides=0)
-        for f in bm.faces:
-            if f not in before:
-                f.material_index = mat
+    for signs in corners[:count]:
+        corner = Vector((signs[0] * half_size[0], signs[1] * half_size[1], signs[2] * half_size[2]))
+        plane_normal = Vector((signs[0] * rng.uniform(*skew_range), signs[1] * rng.uniform(*skew_range),
+                               signs[2] * rng.uniform(*skew_range)))
+        plane_normal.normalize()
+        depth = rng.uniform(min_depth, max_depth)
+        cut = bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], dist=1e-6,
+                                     plane_co=corner - plane_normal * depth, plane_no=plane_normal,
+                                     clear_outer=True, clear_inner=False)
+        cut_edges = [element for element in cut["geom_cut"] if isinstance(element, bmesh.types.BMEdge)]
+        faces_before = set(bm.faces)
+        bmesh.ops.holes_fill(bm, edges=cut_edges, sides=0)
+        for face in bm.faces:
+            if face not in faces_before:
+                face.material_index = cut_material_index
     bm.normal_update()
 
 
-def _stone(asset_id, size, seed, chips, bevel=0.04):
-    a = Asset(asset_id, weighted=True)
+def _stone_block(asset_id, size, seed, chipped_corner_count, bevel=0.04):
+    """size: glTF (x, y, z). seed: picks which corners are chipped and how."""
+    asset = Asset(asset_id, use_weighted_normals=True)
     rng = random.Random(seed)
-    sb = (size[0], size[2], size[1])
-    bm = rbox(sb, bevel, 2)
-    chip_corners(bm, (sb[0] / 2, sb[1] / 2, sb[2] / 2), rng, chips)
-    a.root.add(bm, ["mat_stone", "mat_stone_dark"], smooth=38)
-    return a
+    blender_size = (size[0], size[2], size[1])
+    bm = beveled_box(blender_size, bevel, 2)
+    chip_corners(bm, (blender_size[0] / 2, blender_size[1] / 2, blender_size[2] / 2), rng, chipped_corner_count)
+    asset.root.add(bm, ["mat_stone", "mat_stone_dark"], smooth_angle=38)
+    return asset
 
 
 def stone_block():
-    return _stone("block_stone_block", (1.2, 0.6, 0.6), 11, 3)
+    return _stone_block("block_stone_block", (1.2, 0.6, 0.6), 11, 3)
 
 
 def stone_cube():
-    return _stone("block_stone_cube", (0.6, 0.6, 0.6), 29, 3)
+    return _stone_block("block_stone_cube", (0.6, 0.6, 0.6), 29, 3)
 
 
 def stone_slab():
-    return _stone("block_stone_slab", (2.4, 0.3, 0.6), 37, 3, bevel=0.035)
+    return _stone_block("block_stone_slab", (2.4, 0.3, 0.6), 37, 3, bevel=0.035)
 
 
 def stone_pillar():
-    a = Asset("block_stone_pillar", weighted=True)
+    asset = Asset("block_stone_pillar", use_weighted_normals=True)
     rng = random.Random(51)
-    hw = 0.25
-    hh = 0.8
-    prof = rrect(hw, hw, 0.04, 2)
-    b = 0.03
-    ks = (hw - 0.035) / hw
-    kb = (hw - b) / hw
-    levels = [(-hh, kb), (-hh + b, 1), (-hh + 0.20, 1), (-hh + 0.235, ks), (hh - 0.235, ks), (hh - 0.20, 1),
-              (hh - b, 1), (hh, kb)]
-    loops = [[Vector((p.x * k, p.y * k, z)) for p in prof] for z, k in levels]
-    bm = loft(loops)
-    chip_corners(bm, (hw, hw, hh), rng, 3, 0.05, 0.08, skew=(0.85, 1.15))
-    a.root.add(bm, ["mat_stone", "mat_stone_dark"], smooth=38)
-    return a
+    half_width = 0.25
+    half_height = 0.8
+    profile = rounded_rect_profile(half_width, half_width, 0.04, 2)
+    bevel = 0.03
+    shaft_scale = (half_width - 0.035) / half_width     # the shaft is a little thinner than the two ends
+    end_scale = (half_width - bevel) / half_width
+    # (z, profile scale) from the bottom up: bevelled foot, thinner shaft, bevelled head
+    levels = [(-half_height, end_scale), (-half_height + bevel, 1), (-half_height + 0.20, 1),
+              (-half_height + 0.235, shaft_scale), (half_height - 0.235, shaft_scale), (half_height - 0.20, 1),
+              (half_height - bevel, 1), (half_height, end_scale)]
+    rings = [[Vector((point.x * scale, point.y * scale, z)) for point in profile] for z, scale in levels]
+    bm = loft(rings)
+    chip_corners(bm, (half_width, half_width, half_height), rng, 3, 0.05, 0.08, skew_range=(0.85, 1.15))
+    asset.root.add(bm, ["mat_stone", "mat_stone_dark"], smooth_angle=38)
+    return asset
 
 
 # ---------------------------------------------------------------- glass ----
-def _glass(asset_id, size, frame, faces_axes):
-    """faces_axes: Blender axes (0, 1, 2) whose two faces get a recessed pane."""
-    a = Asset(asset_id, weighted=True)
-    sb = (size[0], size[2], size[1])
-    bm = rbox(sb, 0.02, 1)
-    recess = 0.012
-    shine_parts = []
-    targets = []
-    for f in bm.faces:
-        if len(f.verts) != 4:
+# Two diagonal streaks per pane. Each is a quad in pane coordinates: -1..1 across, -1..1 up.
+_GLINT_STREAKS = ([(-0.80, 0.25), (-0.52, 0.25), (-0.12, 0.80), (-0.40, 0.80)],
+                  [(-0.40, 0.25), (-0.30, 0.25), (0.10, 0.80), (0.00, 0.80)])
+
+
+def _glint_streaks(pane, outward):
+    """Diagonal glint streaks floating just above a pane (still inside the box), one bmesh per streak."""
+    center = pane.calc_center_median()
+    up = Vector((0, 0, 1)) if abs(outward.z) < 0.5 else Vector((0, 1, 0))
+    right = up.cross(outward).normalized()
+    half_width = max(abs((vert.co - center).dot(right)) for vert in pane.verts)
+    half_height = max(abs((vert.co - center).dot(up)) for vert in pane.verts)
+    streaks = []
+    for quad in _GLINT_STREAKS:
+        streak = new_bmesh()
+        corners = [streak.verts.new(center + right * (x * half_width) + up * (y * half_height) + outward * 0.004)
+                   for x, y in quad]
+        face = streak.faces.new(corners)
+        streak.normal_update()
+        if face.normal.dot(outward) < 0:
+            face.normal_flip()
+        streaks.append(streak)
+    return streaks
+
+
+def _glass_block(asset_id, size, frame_width, pane_axes):
+    """size: glTF (x, y, z). pane_axes: Blender axes (0, 1, 2) whose two faces get a recessed pane."""
+    asset = Asset(asset_id, use_weighted_normals=True)
+    blender_size = (size[0], size[2], size[1])
+    bm = beveled_box(blender_size, 0.02, 1)
+    pane_recess = 0.012
+    pane_faces = []
+    for face in bm.faces:
+        if len(face.verts) != 4:
             continue
-        n = f.normal
-        for ax in faces_axes:
-            if abs(abs(n[ax]) - 1.0) < 1e-4:
-                targets.append(f)
-    for f in targets:
-        n = f.normal.copy()
-        bmesh.ops.inset_individual(bm, faces=[f], thickness=frame, depth=0.0, use_even_offset=True)
-        r2 = bmesh.ops.inset_individual(bm, faces=[f], thickness=0.018, depth=-recess, use_even_offset=True)
-        for rf in r2["faces"]:
-            rf.material_index = 1
-        # diagonal glint streaks floating just above the pane (still inside the box)
-        c = f.calc_center_median()
-        up = Vector((0, 0, 1)) if abs(n.z) < 0.5 else Vector((0, 1, 0))
-        right = up.cross(n).normalized()
-        ext_r = max(abs((v.co - c).dot(right)) for v in f.verts)
-        ext_u = max(abs((v.co - c).dot(up)) for v in f.verts)
-        for quad in ([(-0.80, 0.25), (-0.52, 0.25), (-0.12, 0.80), (-0.40, 0.80)],
-                     [(-0.40, 0.25), (-0.30, 0.25), (0.10, 0.80), (0.00, 0.80)]):
-            sb_ = new_bm()
-            vs = [sb_.verts.new(c + right * (q[0] * ext_r) + up * (q[1] * ext_u) + n * 0.004) for q in quad]
-            fc = sb_.faces.new(vs)
-            sb_.normal_update()
-            if fc.normal.dot(n) < 0:
-                fc.normal_flip()
-            shine_parts.append(sb_)
+        for axis in pane_axes:
+            if abs(abs(face.normal[axis]) - 1.0) < 1e-4:
+                pane_faces.append(face)
+    glint_parts = []
+    for face in pane_faces:
+        outward = face.normal.copy()
+        # Two insets: the first leaves the frame around the pane, the second sinks the pane into it.
+        bmesh.ops.inset_individual(bm, faces=[face], thickness=frame_width, depth=0.0, use_even_offset=True)
+        sunk = bmesh.ops.inset_individual(bm, faces=[face], thickness=0.018, depth=-pane_recess,
+                                          use_even_offset=True)
+        for wall_face in sunk["faces"]:
+            wall_face.material_index = 1
+        glint_parts += _glint_streaks(face, outward)
     bm.normal_update()
-    a.root.add(bm, ["mat_glass", "mat_glass_edge"], smooth=38)
-    for sp in shine_parts:
-        a.root.add(sp, "mat_glass_shine", smooth="flat")
-    return a
+    asset.root.add(bm, ["mat_glass", "mat_glass_edge"], smooth_angle=38)
+    for glint in glint_parts:
+        asset.root.add(glint, "mat_glass_shine", smooth_angle="flat")
+    return asset
 
 
 def glass_panel():
-    return _glass("block_glass_panel", (1.2, 1.6, 0.15), 0.07, (1,))
+    return _glass_block("block_glass_panel", (1.2, 1.6, 0.15), 0.07, (1,))
 
 
 def glass_cube():
-    return _glass("block_glass_cube", (0.6, 0.6, 0.6), 0.055, (0, 1, 2))
+    return _glass_block("block_glass_cube", (0.6, 0.6, 0.6), 0.055, (0, 1, 2))
 
 
 # ----------------------------------------------------------------- roof ----
 def wood_roof():
-    a = Asset("block_wood_roof", weighted=True)
-    hw, hh, hd = 1.2, 0.4, 0.3
-    eave = 0.06
-    flat = 0.035
-    rows = 4
-    step = 0.03
+    asset = Asset("block_wood_roof", use_weighted_normals=True)
+    half_width, half_height, half_depth = 1.2, 0.4, 0.3
+    eave_height = 0.06
+    ridge_half_width = 0.035
+    shingle_rows = 4
+    shingle_step = 0.03
 
-    def slope(sign):
-        p0 = Vector((sign * hw, -hh + eave))
-        p1 = Vector((sign * flat, hh))
-        d = p1 - p0
-        nrm = Vector((d.y, -d.x)).normalized()       # outward for sign = +1
-        if nrm.x * sign < 0:
-            nrm = -nrm
-        pts = [p0]
-        for i in range(1, rows):
-            pi_ = p0 + d * (i / rows)
-            pts.append(pi_ - nrm * step)
-            pts.append(pi_)
-        pts.append(p1)
-        return pts
+    def slope_outline(x_sign):
+        """One side of the gable from the eave up to the ridge, stepped like overlapping rows of shingles."""
+        eave = Vector((x_sign * half_width, -half_height + eave_height))
+        ridge = Vector((x_sign * ridge_half_width, half_height))
+        span = ridge - eave
+        outward = Vector((span.y, -span.x)).normalized()       # outward for x_sign = +1
+        if outward.x * x_sign < 0:
+            outward = -outward
+        points = [eave]
+        for row in range(1, shingle_rows):
+            row_start = eave + span * (row / shingle_rows)
+            points.append(row_start - outward * shingle_step)
+            points.append(row_start)
+        points.append(ridge)
+        return points
 
-    right = slope(1)
-    left = slope(-1)
-    prof = [Vector((-hw, -hh)), Vector((hw, -hh))] + right + list(reversed(left))
-    cen = Vector((0.0, -hh + 0.8 / 3))
-    b = 0.025
-    ins = [cen + (p - cen) * 0.93 for p in prof]
-    loops = [[Vector((p.x, y, p.y)) for p in pr] for y, pr in ((-hd, ins), (-hd + b, prof), (hd - b, prof), (hd, ins))]
-    bm = loft(loops, band_mats=[0, 0, 0], cap_mats=(1, 1))
+    right_slope = slope_outline(1)
+    left_slope = slope_outline(-1)
+    gable = [Vector((-half_width, -half_height)), Vector((half_width, -half_height))] + right_slope \
+        + list(reversed(left_slope))
+    gable_center = Vector((0.0, -half_height + 0.8 / 3))
+    bevel = 0.025
+    inset_gable = [gable_center + (point - gable_center) * 0.93 for point in gable]
+    # The gable outline (x, z) at four depths (y): slightly smaller on the two end faces, which bevels them.
+    depths = ((-half_depth, inset_gable), (-half_depth + bevel, gable), (half_depth - bevel, gable),
+              (half_depth, inset_gable))
+    rings = [[Vector((point.x, y, point.y)) for point in outline] for y, outline in depths]
+    bm = loft(rings, band_material_indices=[0, 0, 0], cap_material_indices=(1, 1))
     # material and paint per face: shingle rows on the slopes
-    shingle, under = [], []
-    for f in bm.faces:
-        n = f.normal
-        if abs(n.y) > 0.9:
+    roof_red = 2
+    darker_shingle_rows, slope_undersides = [], []
+    for face in bm.faces:
+        normal = face.normal
+        is_gable_end = abs(normal.y) > 0.9
+        is_on_a_slope = abs(normal.x) > 0.2
+        if is_gable_end:
             continue
-        if n.z > 0.2 and abs(n.x) > 0.2:
-            f.material_index = 2
-            row = int((f.calc_center_median().z + hh) / (2 * hh) * rows)
+        if normal.z > 0.2 and is_on_a_slope:
+            face.material_index = roof_red
+            row = int((face.calc_center_median().z + half_height) / (2 * half_height) * shingle_rows)
             if row % 2 == 1:
-                shingle.append(f)
-        elif n.z < -0.2 and abs(n.x) > 0.2:
-            f.material_index = 2
-            under.append(f)
-        elif n.z > 0.9:
-            f.material_index = 2
-    paint_faces(bm, shingle, 0.86)
-    paint_faces(bm, under, 0.62)
-    a.root.add(bm, ["mat_wood_light", "mat_wood_dark", "mat_roof_red"], smooth=38)
-    return a
+                darker_shingle_rows.append(face)
+        elif normal.z < -0.2 and is_on_a_slope:
+            face.material_index = roof_red
+            slope_undersides.append(face)
+        elif normal.z > 0.9:
+            face.material_index = roof_red
+    paint_faces(bm, darker_shingle_rows, 0.86)
+    paint_faces(bm, slope_undersides, 0.62)
+    asset.root.add(bm, ["mat_wood_light", "mat_wood_dark", "mat_roof_red"], smooth_angle=38)
+    return asset
 
 
 # ------------------------------------------------------------------ TNT ----
-def _letter_T(w, h, t):
-    return [(-w / 2, h / 2), (-w / 2, h / 2 - t), (-t / 2, h / 2 - t), (-t / 2, -h / 2), (t / 2, -h / 2),
-            (t / 2, h / 2 - t), (w / 2, h / 2 - t), (w / 2, h / 2)]
+def _letter_t_outline(width, height, stroke):
+    return [(-width / 2, height / 2), (-width / 2, height / 2 - stroke), (-stroke / 2, height / 2 - stroke),
+            (-stroke / 2, -height / 2), (stroke / 2, -height / 2), (stroke / 2, height / 2 - stroke),
+            (width / 2, height / 2 - stroke), (width / 2, height / 2)]
 
 
-def _letter_N(w, h, t, dk):
-    return [(-w / 2, -h / 2), (-w / 2 + t, -h / 2), (-w / 2 + t, h / 2 - dk), (w / 2 - t, -h / 2), (w / 2, -h / 2),
-            (w / 2, h / 2), (w / 2 - t, h / 2), (w / 2 - t, -h / 2 + dk), (-w / 2 + t, h / 2), (-w / 2, h / 2)]
+def _letter_n_outline(width, height, stroke, diagonal_height):
+    return [(-width / 2, -height / 2), (-width / 2 + stroke, -height / 2),
+            (-width / 2 + stroke, height / 2 - diagonal_height), (width / 2 - stroke, -height / 2),
+            (width / 2, -height / 2), (width / 2, height / 2), (width / 2 - stroke, height / 2),
+            (width / 2 - stroke, -height / 2 + diagonal_height), (-width / 2 + stroke, height / 2),
+            (-width / 2, height / 2)]
+
+
+def _is_counter_clockwise(polygon):
+    count = len(polygon)
+    doubled_area = sum(polygon[i][0] * polygon[(i + 1) % count][1] - polygon[(i + 1) % count][0] * polygon[i][1]
+                       for i in range(count))
+    return doubled_area > 0
 
 
 def tnt_crate():
-    a = Asset("block_tnt_crate", weighted=True)
-    H = 0.3
-    band = 0.105            # height of the dark bands
-    rec = 0.016             # how far the red middle sits inside the box
-    c = 0.03
-    prof = rrect(H, H, c, 1)          # 8 points
-    b = 0.025
-    kb = (H - b) / H
+    asset = Asset("block_tnt_crate", use_weighted_normals=True)
+    half_size = 0.3
+    band_height = 0.105     # height of the dark bands
+    recess = 0.016          # how far the red middle sits inside the box
+    corner_cut = 0.03
+    outline = rounded_rect_profile(half_size, half_size, corner_cut, 1)          # 8 points
+    bevel = 0.025
+    end_scale = (half_size - bevel) / half_size
     # two dark bands (top and bottom), each a closed chamfered slab
-    for sgn in (-1, 1):
-        z_out, z_in = sgn * H, sgn * (H - band)
-        levels = [(z_in, 1.0), (z_out - sgn * b, 1.0), (z_out, kb)]
-        loops = [[Vector((p.x * k, p.y * k, z)) for p in prof] for z, k in levels]
-        a.root.add(loft(loops), "mat_tnt_dark", smooth=38)
+    for z_sign in (-1, 1):
+        z_outer, z_inner = z_sign * half_size, z_sign * (half_size - band_height)
+        levels = [(z_inner, 1.0), (z_outer - z_sign * bevel, 1.0), (z_outer, end_scale)]
+        rings = [[Vector((point.x * scale, point.y * scale, z)) for point in outline] for z, scale in levels]
+        asset.root.add(loft(rings), "mat_tnt_dark", smooth_angle=38)
     # recessed red middle
-    hm = H - rec
-    mid = prism([(-hm, -hm), (hm, -hm), (hm, hm), (-hm, hm)], -(H - band), H - band, 0, 0)
-    for f in [f for f in mid.faces if abs(f.normal.z) > 0.5]:
-        bmesh.ops.delete(mid, geom=[f], context="FACES")
-    a.root.add(mid, "mat_tnt_red", smooth=38)
+    middle_half_size = half_size - recess
+    middle = prism([(-middle_half_size, -middle_half_size), (middle_half_size, -middle_half_size),
+                    (middle_half_size, middle_half_size), (-middle_half_size, middle_half_size)],
+                   -(half_size - band_height), half_size - band_height, 0, 0)
+    for face in [face for face in middle.faces if abs(face.normal.z) > 0.5]:
+        bmesh.ops.delete(middle, geom=[face], context="FACES")
+    asset.root.add(middle, "mat_tnt_red", smooth_angle=38)
     # raised lettering on the four sides
-    lw, lh, lt = 0.135, 0.25, 0.048
-    gap = 0.028
-    top = rec - 0.002
-    polys = []
-    for dx, poly in ((-(lw + gap), _letter_T(lw, lh, lt)), (0.0, _letter_N(lw, lh, lt, 0.10)),
-                     (lw + gap, _letter_T(lw, lh, lt))):
-        polys.append([(x + dx, y) for x, y in poly])
-    for k in range(4):
-        for poly in polys:
-            # prism wants CCW seen from +Z; letter outlines above are CW for T, CCW for N -> fix by area sign
-            area = sum(poly[i][0] * poly[(i + 1) % len(poly)][1] - poly[(i + 1) % len(poly)][0] * poly[i][1]
-                       for i in range(len(poly)))
-            pl = poly if area > 0 else list(reversed(poly))
-            lbm = prism(pl, 0.0, top)
-            # local (x right, y up, z out) -> side k of the crate
-            m = Matrix.Rotation(radians(90 * k), 4, "Z") @ Matrix.Translation((0, -hm, 0)) \
-                @ Matrix.Rotation(radians(90), 4, "X")
-            lbm.transform(m)
-            lbm.normal_update()
-            a.root.add(lbm, "mat_tnt_text", smooth=38)
-    return a
+    letter_width, letter_height, stroke = 0.135, 0.25, 0.048
+    letter_gap = 0.028
+    letter_depth = recess - 0.002       # the letters stop just short of the outside of the box
+    letters = []
+    for x_offset, letter in ((-(letter_width + letter_gap), _letter_t_outline(letter_width, letter_height, stroke)),
+                             (0.0, _letter_n_outline(letter_width, letter_height, stroke, 0.10)),
+                             (letter_width + letter_gap, _letter_t_outline(letter_width, letter_height, stroke))):
+        letters.append([(x + x_offset, y) for x, y in letter])
+    for side in range(4):
+        for letter in letters:
+            # prism wants CCW seen from +Z; the outlines above are CW for T and CCW for N
+            ccw_letter = letter if _is_counter_clockwise(letter) else list(reversed(letter))
+            letter_bm = prism(ccw_letter, 0.0, letter_depth)
+            # local (x right, y up, z out) -> one of the four sides of the crate
+            to_crate_side = Matrix.Rotation(radians(90 * side), 4, "Z") \
+                @ Matrix.Translation((0, -middle_half_size, 0)) @ Matrix.Rotation(radians(90), 4, "X")
+            letter_bm.transform(to_crate_side)
+            letter_bm.normal_update()
+            asset.root.add(letter_bm, "mat_tnt_text", smooth_angle=38)
+    return asset
 
 
 GENERATORS = [wood_plank_long, wood_plank_short, wood_post, wood_post_short, wood_cube, stone_block, stone_cube,

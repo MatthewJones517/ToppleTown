@@ -5,15 +5,15 @@ Conventions
 * Everything is authored in Blender axes (Z up, the front of anything with a
   face is -Y). The glTF exporter converts to +Y up, so Blender (x, y, z)
   becomes glTF (x, z, -y).
-* Geometry helpers return a fresh bmesh that owns a float colour loop layer
-  called "paint" (default white). Paint is multiplied into the baked vertex
-  colour at the end, so parts can carry hand painted tints (end grain rings).
+* "bm" is a bmesh, Blender's editable mesh. Geometry helpers return a fresh
+  bmesh that owns a float colour loop layer called "paint" (default white).
+  Paint is multiplied into the baked vertex colour at the end, so parts can
+  carry hand painted tints (end grain rings).
 * An Asset is a tree of Nodes. Each node accumulates parts in asset space and
   becomes one Blender object (one glTF node) on finalize.
+* "AO" is ambient occlusion: the soft shadow where surfaces are close together.
 """
-import math
 import os
-import random
 from math import sin, cos, pi, radians, sqrt
 
 import bpy
@@ -94,26 +94,34 @@ PALETTE = {
     "mat_window": ("#3C4B67", 0.30, 0.0),
 }
 
-AO_TINT = (0.46, 0.42, 0.56)      # occluded colour multiplier (cool violet)
-SKY_TINT = (0.62, 0.64, 0.80)     # colour multiplier for downward facing parts
+AO_TINT = (0.46, 0.42, 0.56)           # colour multiplier of a fully occluded corner (cool violet)
+UNDERSIDE_TINT = (0.62, 0.64, 0.80)    # colour multiplier of a part that faces straight down
+
+PAINT_LAYER_NAME = "paint"             # hand painted tint, per face corner, while a part is still a bmesh
+COLOR_ATTRIBUTE_NAME = "Color"         # the baked result; the glTF exporter writes it as COLOR_0
+
+# A profile or path radius below this is a single point (a pole) instead of a ring of vertices.
+_POLE_RADIUS = 1e-7
 
 
-def _lin(c):
-    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+def _srgb_channel_to_linear(channel):
+    """One sRGB channel (0..1) as linear light: the standard sRGB transfer curve."""
+    return channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4
 
 
-def hex_to_linear(h):
-    h = h.lstrip("#")
-    return tuple(_lin(int(h[i:i + 2], 16) / 255.0) for i in (0, 2, 4))
+def hex_to_linear(hex_color):
+    """"#RRGGBB" in sRGB -> linear (red, green, blue), which is what Blender materials store."""
+    digits = hex_color.lstrip("#")
+    return tuple(_srgb_channel_to_linear(int(digits[i:i + 2], 16) / 255.0) for i in (0, 2, 4))
 
 
-def G(x, y, z):
+def gltf_to_blender(x, y, z):
     """glTF axes (x, y up, z toward camera) -> Blender vector."""
     return Vector((x, -z, y))
 
 
-def to_gltf(v):
-    return (v[0], v[2], -v[1])
+def blender_to_gltf(position):
+    return (position[0], position[2], -position[1])
 
 
 def reset_scene():
@@ -121,637 +129,733 @@ def reset_scene():
 
 
 def get_material(name):
-    m = bpy.data.materials.get(name)
-    if m is not None:
-        return m
+    """The Blender material of a palette name, created the first time it is asked for."""
+    material = bpy.data.materials.get(name)
+    if material is not None:
+        return material
     if name not in PALETTE:
         raise KeyError("material %r is not in the palette" % name)
-    hexc, rough, metal = PALETTE[name]
-    lin = hex_to_linear(hexc)
-    m = bpy.data.materials.new(name)
+    hex_color, roughness, metallic = PALETTE[name]
+    red, green, blue = hex_to_linear(hex_color)
+    material = bpy.data.materials.new(name)
     bsdf = None
-    for n in m.node_tree.nodes:
-        if n.bl_idname == "ShaderNodeBsdfPrincipled":
-            bsdf = n
-    bsdf.inputs["Base Color"].default_value = (lin[0], lin[1], lin[2], 1.0)
-    bsdf.inputs["Roughness"].default_value = rough
-    bsdf.inputs["Metallic"].default_value = metal
-    m.diffuse_color = (lin[0], lin[1], lin[2], 1.0)
-    m.use_backface_culling = True   # exports doubleSided = false
-    return m
+    for shader_node in material.node_tree.nodes:
+        if shader_node.bl_idname == "ShaderNodeBsdfPrincipled":
+            bsdf = shader_node
+    bsdf.inputs["Base Color"].default_value = (red, green, blue, 1.0)
+    bsdf.inputs["Roughness"].default_value = roughness
+    bsdf.inputs["Metallic"].default_value = metallic
+    material.diffuse_color = (red, green, blue, 1.0)
+    material.use_backface_culling = True   # exports doubleSided = false
+    return material
 
 
 # --------------------------------------------------------------------------
 # bmesh primitives
 # --------------------------------------------------------------------------
-def new_bm():
+def new_bmesh():
+    """An empty bmesh that already has the paint layer."""
     bm = bmesh.new()
-    bm.loops.layers.float_color.new("paint")
+    bm.loops.layers.float_color.new(PAINT_LAYER_NAME)
     return bm
 
 
 def paint_layer(bm):
-    return bm.loops.layers.float_color["paint"]
+    return bm.loops.layers.float_color[PAINT_LAYER_NAME]
 
 
 def paint_faces(bm, faces, rgb):
-    lay = paint_layer(bm)
+    """Tint faces. rgb: (red, green, blue) multipliers, or one number for a grey level."""
+    layer = paint_layer(bm)
     if isinstance(rgb, (int, float)):
         rgb = (rgb, rgb, rgb)
-    for f in faces:
-        for l in f.loops:
-            l[lay] = (rgb[0], rgb[1], rgb[2], 1.0)
+    for face in faces:
+        for loop in face.loops:
+            loop[layer] = (rgb[0], rgb[1], rgb[2], 1.0)
 
 
-def shade(bm, angle=35.0):
-    """Smooth shade with sharp edges above the given dihedral angle."""
-    lim = radians(angle)
-    for f in bm.faces:
-        f.smooth = True
-    for e in bm.edges:
-        if len(e.link_faces) == 2:
-            e.smooth = e.calc_face_angle(0.0) <= lim
+def shade_smooth(bm, sharp_angle_degrees=35.0):
+    """Smooth shade, but keep an edge sharp when its two faces meet at more than the given angle."""
+    sharp_angle = radians(sharp_angle_degrees)
+    for face in bm.faces:
+        face.smooth = True
+    for edge in bm.edges:
+        if len(edge.link_faces) == 2:
+            edge.smooth = edge.calc_face_angle(0.0) <= sharp_angle
         else:
-            e.smooth = True
+            edge.smooth = True
 
 
 def shade_flat(bm):
-    for f in bm.faces:
-        f.smooth = False
+    for face in bm.faces:
+        face.smooth = False
 
 
-def set_mat(bm, fn):
-    """fn(face) -> material index."""
-    for f in bm.faces:
-        f.material_index = fn(f)
+def set_material_indices(bm, index_of_face):
+    """index_of_face(face) -> material index."""
+    for face in bm.faces:
+        face.material_index = index_of_face(face)
 
 
-def xform(bm, loc=(0, 0, 0), rot=(0, 0, 0), scale=(1, 1, 1)):
-    """Scale, then rotate (XYZ euler, degrees), then translate."""
-    m = Matrix.Translation(Vector(loc))
-    m = m @ Matrix.Rotation(radians(rot[2]), 4, "Z") @ Matrix.Rotation(radians(rot[1]), 4, "Y") \
-        @ Matrix.Rotation(radians(rot[0]), 4, "X")
-    m = m @ Matrix.Diagonal((scale[0], scale[1], scale[2], 1.0))
-    bm.transform(m)
-    neg = scale[0] * scale[1] * scale[2] < 0
-    if neg:
-        bmesh.ops.reverse_faces(bm, faces=bm.faces[:])
+def transform_mesh(bm, location=(0, 0, 0), rotation_degrees=(0, 0, 0), scale=(1, 1, 1)):
+    """Scale, then rotate (XYZ euler), then translate."""
+    matrix = Matrix.Translation(Vector(location))
+    matrix = matrix @ Matrix.Rotation(radians(rotation_degrees[2]), 4, "Z") \
+        @ Matrix.Rotation(radians(rotation_degrees[1]), 4, "Y") \
+        @ Matrix.Rotation(radians(rotation_degrees[0]), 4, "X")
+    matrix = matrix @ Matrix.Diagonal((scale[0], scale[1], scale[2], 1.0))
+    bm.transform(matrix)
+    is_mirrored = scale[0] * scale[1] * scale[2] < 0
+    if is_mirrored:
+        bmesh.ops.reverse_faces(bm, faces=bm.faces[:])   # mirroring turns every face inside out
     bm.normal_update()
     return bm
 
 
-def lathe(profile, segs=16, cap_bottom=True, cap_top=True, phase=0.0, rfunc=None):
-    """Revolve (r, z) profile (bottom to top) around Z. r == 0 makes a pole.
-    rfunc(angle, z, r) -> r allows per angle modulation."""
-    bm = new_bm()
+def _bridge_rings(bm, rings, segments, cap_first, cap_last):
+    """Join each ring of vertices to the next one with quads, and close the two ends.
+
+    A ring with a single vertex is a pole: it joins its neighbour with a fan of triangles."""
+    for ring, next_ring in zip(rings, rings[1:]):
+        if len(ring) == 1 and len(next_ring) == 1:
+            continue
+        for i in range(segments):
+            j = (i + 1) % segments
+            if len(ring) == 1:
+                bm.faces.new((ring[0], next_ring[j], next_ring[i]))
+            elif len(next_ring) == 1:
+                bm.faces.new((ring[i], ring[j], next_ring[0]))
+            else:
+                bm.faces.new((ring[i], ring[j], next_ring[j], next_ring[i]))
+    if cap_first and len(rings[0]) > 1:
+        bm.faces.new(list(reversed(rings[0])))
+    if cap_last and len(rings[-1]) > 1:
+        bm.faces.new(rings[-1])
+
+
+def lathe(profile, segments=16, cap_bottom=True, cap_top=True, start_angle_radians=0.0, modulate_radius=None):
+    """Revolve a profile of (radius, z) points, bottom to top, around Z. Radius 0 makes a pole.
+
+    modulate_radius(angle, z, radius) -> radius lets the radius vary around the turn."""
+    bm = new_bmesh()
     rings = []
-    for (r, z) in profile:
-        if r < 1e-7:
+    for (radius, z) in profile:
+        if radius < _POLE_RADIUS:
             rings.append([bm.verts.new((0.0, 0.0, z))])
         else:
             ring = []
-            for i in range(segs):
-                a = phase + 2 * pi * i / segs
-                rr = rfunc(a, z, r) if rfunc else r
-                ring.append(bm.verts.new((rr * cos(a), rr * sin(a), z)))
+            for i in range(segments):
+                angle = start_angle_radians + 2 * pi * i / segments
+                ring_radius = modulate_radius(angle, z, radius) if modulate_radius else radius
+                ring.append(bm.verts.new((ring_radius * cos(angle), ring_radius * sin(angle), z)))
             rings.append(ring)
-    for a, b in zip(rings, rings[1:]):
-        if len(a) == 1 and len(b) == 1:
-            continue
-        for i in range(segs):
-            j = (i + 1) % segs
-            if len(a) == 1:
-                bm.faces.new((a[0], b[j], b[i]))
-            elif len(b) == 1:
-                bm.faces.new((a[i], a[j], b[0]))
-            else:
-                bm.faces.new((a[i], a[j], b[j], b[i]))
-    if cap_bottom and len(rings[0]) > 1:
-        bm.faces.new(list(reversed(rings[0])))
-    if cap_top and len(rings[-1]) > 1:
-        bm.faces.new(rings[-1])
+    _bridge_rings(bm, rings, segments, cap_bottom, cap_top)
     bm.normal_update()
     return bm
 
 
-def tube(path, radii, segs=8, cap_start=True, cap_end=True, squash=1.0, ref=None):
-    """Sweep a circle along a polyline with parallel transport frames."""
-    bm = new_bm()
-    pts = [Vector(p) for p in path]
-    n = len(pts)
+def tube(path, radii, segments=8, cap_start=True, cap_end=True, squash=1.0, wide_axis=None):
+    """Sweep a circle along a polyline with parallel transport frames (so the tube never twists).
+
+    radii: one number, or one per path point (0 closes the tube to a point).
+    squash: below 1 flattens the circle into an ellipse; it keeps its full width along wide_axis.
+    wide_axis: also the direction the first vertex of every ring points to."""
+    bm = new_bmesh()
+    points = [Vector(point) for point in path]
+    point_count = len(points)
     if not isinstance(radii, (list, tuple)):
-        radii = [radii] * n
-    tans = []
-    for i in range(n):
-        a = pts[max(i - 1, 0)]
-        b = pts[min(i + 1, n - 1)]
-        tans.append((b - a).normalized())
-    t0 = tans[0]
-    if ref is None:
-        ref = Vector((0, 1, 0)) if abs(t0.y) < 0.9 else Vector((1, 0, 0))
-    ref = Vector(ref)
-    u = (ref - t0 * ref.dot(t0)).normalized()
+        radii = [radii] * point_count
+    tangents = []
+    for i in range(point_count):
+        previous_point = points[max(i - 1, 0)]
+        next_point = points[min(i + 1, point_count - 1)]
+        tangents.append((next_point - previous_point).normalized())
+    first_tangent = tangents[0]
+    if wide_axis is None:
+        wide_axis = Vector((0, 1, 0)) if abs(first_tangent.y) < 0.9 else Vector((1, 0, 0))
+    wide_axis = Vector(wide_axis)
+    # The frame of each ring: "wide" and "thin" are perpendicular to the tangent and to each other.
+    wide = (wide_axis - first_tangent * wide_axis.dot(first_tangent)).normalized()
     rings = []
-    for i in range(n):
-        t = tans[i]
+    for i in range(point_count):
+        tangent = tangents[i]
         if i > 0:
-            q = tans[i - 1].rotation_difference(t)
-            u = q @ u
-            u = (u - t * u.dot(t)).normalized()
-        v = t.cross(u)
-        r = radii[i]
-        if r < 1e-7:
-            rings.append([bm.verts.new(pts[i])])
+            turn = tangents[i - 1].rotation_difference(tangent)
+            wide = turn @ wide
+            wide = (wide - tangent * wide.dot(tangent)).normalized()
+        thin = tangent.cross(wide)
+        radius = radii[i]
+        if radius < _POLE_RADIUS:
+            rings.append([bm.verts.new(points[i])])
         else:
-            rings.append([bm.verts.new(pts[i] + (u * cos(2 * pi * k / segs) + v * sin(2 * pi * k / segs) * squash) * r)
-                          for k in range(segs)])
-    for a, b in zip(rings, rings[1:]):
-        if len(a) == 1 and len(b) == 1:
-            continue
-        for i in range(segs):
-            j = (i + 1) % segs
-            if len(a) == 1:
-                bm.faces.new((a[0], b[j], b[i]))
-            elif len(b) == 1:
-                bm.faces.new((a[i], a[j], b[0]))
-            else:
-                bm.faces.new((a[i], a[j], b[j], b[i]))
-    if cap_start and len(rings[0]) > 1:
-        bm.faces.new(list(reversed(rings[0])))
-    if cap_end and len(rings[-1]) > 1:
-        bm.faces.new(rings[-1])
+            ring = []
+            for k in range(segments):
+                angle = 2 * pi * k / segments
+                ring.append(bm.verts.new(points[i] + (wide * cos(angle) + thin * sin(angle) * squash) * radius))
+            rings.append(ring)
+    _bridge_rings(bm, rings, segments, cap_start, cap_end)
     bm.normal_update()
     return bm
 
 
-def rbox(size, bevel=0.03, segs=2):
+def beveled_box(size, bevel=0.03, bevel_segments=2):
     """Box centred on the origin with inward bevels (bounding box is exact)."""
-    bm = new_bm()
+    bm = new_bmesh()
     bmesh.ops.create_cube(bm, size=1.0)
-    for v in bm.verts:
-        v.co = Vector((v.co.x * size[0], v.co.y * size[1], v.co.z * size[2]))
+    for vert in bm.verts:
+        vert.co = Vector((vert.co.x * size[0], vert.co.y * size[1], vert.co.z * size[2]))
     if bevel > 0:
-        bmesh.ops.bevel(bm, geom=bm.edges[:], offset=bevel, offset_type="OFFSET", segments=segs,
+        bmesh.ops.bevel(bm, geom=bm.edges[:], offset=bevel, offset_type="OFFSET", segments=bevel_segments,
                         profile=0.5, affect="EDGES", clamp_overlap=True)
     bm.normal_update()
     return bm
 
 
-def loft(loops, cap_start=True, cap_end=True, band_mats=None, cap_mats=(0, 0), band_paint=None,
-         cap_paint=(None, None), recalc=True):
-    """Skin a list of point loops (all the same length) with quads."""
-    bm = new_bm()
-    lay = paint_layer(bm)
-    rings = [[bm.verts.new(Vector(p)) for p in loop] for loop in loops]
-    n = len(loops[0])
-    for k, (a, b) in enumerate(zip(rings, rings[1:])):
-        for i in range(n):
-            j = (i + 1) % n
-            f = bm.faces.new((a[i], a[j], b[j], b[i]))
-            if band_mats:
-                f.material_index = band_mats[k]
-            if band_paint and band_paint[k] is not None:
-                c = band_paint[k]
-                for l in f.loops:
-                    l[lay] = (c, c, c, 1.0)
+def loft(rings, cap_start=True, cap_end=True, band_material_indices=None, cap_material_indices=(0, 0),
+         band_paint=None, cap_paint=(None, None), recalc_normals=True):
+    """Skin a list of point rings (all the same length) with quads.
+
+    Band k is the strip of quads between ring k and ring k + 1. band_material_indices and band_paint
+    hold one value per band; cap_material_indices and cap_paint hold (start cap, end cap).
+    A paint value is a grey level (see paint_faces); None leaves the faces white."""
+    bm = new_bmesh()
+    vertex_rings = [[bm.verts.new(Vector(point)) for point in ring] for ring in rings]
+    ring_size = len(rings[0])
+    for band, (ring, next_ring) in enumerate(zip(vertex_rings, vertex_rings[1:])):
+        for i in range(ring_size):
+            j = (i + 1) % ring_size
+            face = bm.faces.new((ring[i], ring[j], next_ring[j], next_ring[i]))
+            if band_material_indices:
+                face.material_index = band_material_indices[band]
+            if band_paint and band_paint[band] is not None:
+                paint_faces(bm, [face], band_paint[band])
     if cap_start:
-        f = bm.faces.new(list(reversed(rings[0])))
-        f.material_index = cap_mats[0]
+        face = bm.faces.new(list(reversed(vertex_rings[0])))
+        face.material_index = cap_material_indices[0]
         if cap_paint[0] is not None:
-            paint_faces(bm, [f], cap_paint[0])
+            paint_faces(bm, [face], cap_paint[0])
     if cap_end:
-        f = bm.faces.new(rings[-1])
-        f.material_index = cap_mats[1]
+        face = bm.faces.new(vertex_rings[-1])
+        face.material_index = cap_material_indices[1]
         if cap_paint[1] is not None:
-            paint_faces(bm, [f], cap_paint[1])
-    if recalc:
+            paint_faces(bm, [face], cap_paint[1])
+    if recalc_normals:
         bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
     bm.normal_update()
     return bm
 
 
-def icosphere(radius=1.0, level=2, scale=(1, 1, 1), loc=(0, 0, 0)):
-    """level 0 = 20 tris, 1 = 80, 2 = 320, 3 = 1280."""
-    bm = new_bm()
-    bmesh.ops.create_icosphere(bm, subdivisions=level + 1, radius=radius)
-    for v in bm.verts:
-        v.co = Vector((v.co.x * scale[0] + loc[0], v.co.y * scale[1] + loc[1], v.co.z * scale[2] + loc[2]))
+def icosphere(radius=1.0, detail=2, scale=(1, 1, 1), location=(0, 0, 0)):
+    """Sphere made of triangles. detail 0 = 20 triangles, 1 = 80, 2 = 320, 3 = 1280."""
+    bm = new_bmesh()
+    bmesh.ops.create_icosphere(bm, subdivisions=detail + 1, radius=radius)
+    for vert in bm.verts:
+        vert.co = Vector((vert.co.x * scale[0] + location[0], vert.co.y * scale[1] + location[1],
+                          vert.co.z * scale[2] + location[2]))
     bm.normal_update()
     return bm
 
 
-def prism(poly2d, z0, z1, mat_top=0, mat_side=0, bottom=False):
-    """Extrude a CCW 2D polygon (x, y) from z0 to z1. Top n-gon may be concave."""
-    bm = new_bm()
-    lo = [bm.verts.new((p[0], p[1], z0)) for p in poly2d]
-    hi = [bm.verts.new((p[0], p[1], z1)) for p in poly2d]
-    n = len(poly2d)
-    for i in range(n):
-        j = (i + 1) % n
-        f = bm.faces.new((lo[i], lo[j], hi[j], hi[i]))
-        f.material_index = mat_side
-    f = bm.faces.new(hi)
-    f.material_index = mat_top
-    if bottom:
-        f = bm.faces.new(list(reversed(lo)))
-        f.material_index = mat_side
+def prism(polygon, z_bottom, z_top, top_material_index=0, side_material_index=0, cap_bottom=False):
+    """Extrude a CCW 2D polygon of (x, y) points from z_bottom to z_top. The top n-gon may be concave."""
+    bm = new_bmesh()
+    bottom_verts = [bm.verts.new((point[0], point[1], z_bottom)) for point in polygon]
+    top_verts = [bm.verts.new((point[0], point[1], z_top)) for point in polygon]
+    point_count = len(polygon)
+    for i in range(point_count):
+        j = (i + 1) % point_count
+        face = bm.faces.new((bottom_verts[i], bottom_verts[j], top_verts[j], top_verts[i]))
+        face.material_index = side_material_index
+    face = bm.faces.new(top_verts)
+    face.material_index = top_material_index
+    if cap_bottom:
+        face = bm.faces.new(list(reversed(bottom_verts)))
+        face.material_index = side_material_index
     bm.normal_update()
     return bm
 
 
-def displace(bm, amp, freq, seed=0.0, center=None, radial=True):
-    """Deterministic Perlin displacement. radial: along the direction from center."""
-    off = Vector((seed * 13.37, seed * 7.77 + 3.1, seed * 3.33 - 1.7))
-    c = Vector(center) if center is not None else Vector((0, 0, 0))
+def displace(bm, amplitude, frequency, seed=0.0, center=None, radial=True):
+    """Deterministic Perlin noise displacement.
+
+    radial: push each vertex along the direction from center; otherwise along its normal."""
+    noise_offset = Vector((seed * 13.37, seed * 7.77 + 3.1, seed * 3.33 - 1.7))
+    center = Vector(center) if center is not None else Vector((0, 0, 0))
     bm.normal_update()
     moves = []
-    for v in bm.verts:
-        n = noise.noise(v.co * freq + off)
-        d = (v.co - c)
-        d = d.normalized() if radial and d.length > 1e-9 else v.normal
-        moves.append(d * (amp * n))
-    for v, m in zip(bm.verts, moves):
-        v.co += m
+    for vert in bm.verts:
+        noise_value = noise.noise(vert.co * frequency + noise_offset)
+        direction = (vert.co - center)
+        direction = direction.normalized() if radial and direction.length > 1e-9 else vert.normal
+        moves.append(direction * (amplitude * noise_value))
+    for vert, move in zip(bm.verts, moves):
+        vert.co += move
     bm.normal_update()
     return bm
+
+
+def cut_flat_facet(bm, direction, distance):
+    """Press everything that sticks out past the plane at distance along direction (a unit vector) back onto
+    that plane, which leaves a flat facet there."""
+    for vert in bm.verts:
+        height = vert.co.dot(direction)
+        if height > distance:
+            vert.co -= direction * (height - distance)
 
 
 def squash_below(bm, z, factor):
     """Compress everything below height z toward z (flat-ish bottoms)."""
-    for v in bm.verts:
-        if v.co.z < z:
-            v.co.z = z + (v.co.z - z) * factor
+    for vert in bm.verts:
+        if vert.co.z < z:
+            vert.co.z = z + (vert.co.z - z) * factor
 
 
-def clip_below(bm, z=0.0, cap=False, mat=0):
-    """Remove everything below the plane Z = z."""
-    res = bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], dist=1e-6,
+def clip_below(bm, z=0.0, cap=False, cap_material_index=0):
+    """Remove everything below the plane Z = z. cap: close the hole the cut leaves."""
+    cut = bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], dist=1e-6,
                                  plane_co=(0, 0, z), plane_no=(0, 0, 1), clear_inner=True, clear_outer=False)
     if cap:
-        edges = [e for e in res["geom_cut"] if isinstance(e, bmesh.types.BMEdge)]
-        before = set(bm.faces)
-        bmesh.ops.holes_fill(bm, edges=edges, sides=0)
-        for f in bm.faces:
-            if f not in before:
-                f.material_index = mat
+        cut_edges = [element for element in cut["geom_cut"] if isinstance(element, bmesh.types.BMEdge)]
+        faces_before = set(bm.faces)
+        bmesh.ops.holes_fill(bm, edges=cut_edges, sides=0)
+        for face in bm.faces:
+            if face not in faces_before:
+                face.material_index = cap_material_index
     bm.normal_update()
     return bm
 
 
-def floor_clamp(bm, z=0.0):
-    """Nothing below the ground plane."""
-    for v in bm.verts:
-        if v.co.z < z:
-            v.co.z = z
+def clamp_to_ground(bm, ground_z=0.0):
+    """Lift every vertex that is below the ground plane onto it."""
+    for vert in bm.verts:
+        if vert.co.z < ground_z:
+            vert.co.z = ground_z
     bm.normal_update()
     return bm
 
 
-def bm_bvh(bm):
+def _bvh_tree(bm):
+    """Blender's spatial index of the mesh, for fast ray casts."""
     bm.verts.ensure_lookup_table()
     bm.faces.ensure_lookup_table()
     return BVHTree.FromBMesh(bm, epsilon=0.0)
 
 
-_INSIDE_DIR = Vector((0.371, 0.533, 0.761)).normalized()
+# An arbitrary fixed direction for the inside test, deliberately not along an axis or a diagonal.
+_INSIDE_TEST_DIRECTION = Vector((0.371, 0.533, 0.761)).normalized()
+_MAX_SURFACE_CROSSINGS = 64
 
 
-def point_inside(bvh, p):
-    count = 0
-    o = Vector(p)
-    for _ in range(64):
-        hit = bvh.ray_cast(o, _INSIDE_DIR)
-        if hit[0] is None:
+def is_point_inside(bvh, point):
+    """Whether point is inside the closed surface: a ray from it then leaves through an odd number of faces."""
+    crossings = 0
+    ray_origin = Vector(point)
+    for _ in range(_MAX_SURFACE_CROSSINGS):
+        hit = bvh.ray_cast(ray_origin, _INSIDE_TEST_DIRECTION)
+        hit_position = hit[0]
+        if hit_position is None:
             break
-        count += 1
-        o = hit[0] + _INSIDE_DIR * 1e-5
-    return count % 2 == 1
+        crossings += 1
+        ray_origin = hit_position + _INSIDE_TEST_DIRECTION * 1e-5   # step just past the face that was hit
+    return crossings % 2 == 1
 
 
-def cull_interior(parts):
+def delete_buried_faces(parts):
     """Delete faces of each closed part that lie completely inside another part."""
-    bvhs = [bm_bvh(bm) for bm in parts]
-    for i, bm in enumerate(parts):
-        dead = []
-        inside_cache = {}
-        for f in bm.faces:
-            pts = [v for v in f.verts]
-            for j, bvh in enumerate(bvhs):
-                if j == i:
+    trees = [_bvh_tree(part) for part in parts]
+    for part_index, part in enumerate(parts):
+        buried_faces = []
+        is_vertex_inside = {}       # (vertex index, index of the other part) -> bool
+
+        def are_all_corners_inside(face, other_index):
+            for vert in face.verts:
+                key = (vert.index, other_index)
+                if key not in is_vertex_inside:
+                    is_vertex_inside[key] = is_point_inside(trees[other_index], vert.co)
+                if not is_vertex_inside[key]:
+                    return False
+            return True
+
+        for face in part.faces:
+            for other_index, other_tree in enumerate(trees):
+                if other_index == part_index:
                     continue
-                ok = True
-                for v in pts:
-                    key = (v.index, j)
-                    if key not in inside_cache:
-                        inside_cache[key] = point_inside(bvh, v.co)
-                    if not inside_cache[key]:
-                        ok = False
-                        break
-                if ok and point_inside(bvh, f.calc_center_median()):
-                    dead.append(f)
+                if (are_all_corners_inside(face, other_index)
+                        and is_point_inside(other_tree, face.calc_center_median())):
+                    buried_faces.append(face)
                     break
-        if dead:
-            bmesh.ops.delete(bm, geom=dead, context="FACES")
+        if buried_faces:
+            bmesh.ops.delete(part, geom=buried_faces, context="FACES")
     return parts
 
 
-def bounds(bm):
-    xs = [v.co.x for v in bm.verts]
-    ys = [v.co.y for v in bm.verts]
-    zs = [v.co.z for v in bm.verts]
+def bounding_box(bm):
+    """(lowest corner, highest corner) of the mesh."""
+    xs = [vert.co.x for vert in bm.verts]
+    ys = [vert.co.y for vert in bm.verts]
+    zs = [vert.co.z for vert in bm.verts]
     return Vector((min(xs), min(ys), min(zs))), Vector((max(xs), max(ys), max(zs)))
 
 
-def tri_count(bm):
-    return sum(len(f.verts) - 2 for f in bm.faces)
+def combined_bounding_box(meshes):
+    """(lowest corner, highest corner) of several meshes together."""
+    lowest = Vector((1e9, 1e9, 1e9))
+    highest = Vector((-1e9, -1e9, -1e9))
+    for bm in meshes:
+        mesh_lowest, mesh_highest = bounding_box(bm)
+        for axis in range(3):
+            lowest[axis] = min(lowest[axis], mesh_lowest[axis])
+            highest[axis] = max(highest[axis], mesh_highest[axis])
+    return lowest, highest
 
 
-def skin_mesh(verts, edges, radii, levels=2, root=0):
-    """Organic branching tubes through the Skin + Subdivision modifiers."""
-    me = bpy.data.meshes.new("_skin")
-    me.from_pydata([tuple(v) for v in verts], edges, [])
-    ob = bpy.data.objects.new("_skin", me)
-    bpy.context.scene.collection.objects.link(ob)
-    ob.modifiers.new("skin", "SKIN")
-    sv = me.skin_vertices[0].data
-    for i, r in enumerate(radii):
-        sv[i].radius = (r, r) if isinstance(r, (int, float)) else tuple(r)
-        sv[i].use_root = (i == root)
-    if levels > 0:
-        sub = ob.modifiers.new("sub", "SUBSURF")
-        sub.levels = levels
-        sub.render_levels = levels
-    dg = bpy.context.evaluated_depsgraph_get()
-    me2 = bpy.data.meshes.new_from_object(ob.evaluated_get(dg))
-    bm = new_bm()
-    bm.from_mesh(me2)
-    bpy.data.objects.remove(ob)
-    bpy.data.meshes.remove(me)
-    bpy.data.meshes.remove(me2)
+def count_triangles(bm):
+    """Triangles after triangulation: a face with n corners makes n - 2."""
+    return sum(len(face.verts) - 2 for face in bm.faces)
+
+
+def skin_skeleton(points, edges, radii, subdivision_levels=2, root_index=0):
+    """Organic branching tubes through the Skin + Subdivision modifiers.
+
+    points and edges are the skeleton; radii holds one number or one (x, y) pair per point."""
+    skeleton = bpy.data.meshes.new("_skin")
+    skeleton.from_pydata([tuple(point) for point in points], edges, [])
+    skeleton_object = bpy.data.objects.new("_skin", skeleton)
+    bpy.context.scene.collection.objects.link(skeleton_object)
+    skeleton_object.modifiers.new("skin", "SKIN")
+    skin_vertices = skeleton.skin_vertices[0].data
+    for i, radius in enumerate(radii):
+        skin_vertices[i].radius = (radius, radius) if isinstance(radius, (int, float)) else tuple(radius)
+        skin_vertices[i].use_root = (i == root_index)
+    if subdivision_levels > 0:
+        subdivision = skeleton_object.modifiers.new("sub", "SUBSURF")
+        subdivision.levels = subdivision_levels
+        subdivision.render_levels = subdivision_levels
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    skinned = bpy.data.meshes.new_from_object(skeleton_object.evaluated_get(depsgraph))
+    bm = new_bmesh()
+    bm.from_mesh(skinned)
+    bpy.data.objects.remove(skeleton_object)
+    bpy.data.meshes.remove(skeleton)
+    bpy.data.meshes.remove(skinned)
     bm.normal_update()
     return bm
 
 
-def _ckey(co):
-    return (round(co.x, 5), round(co.y, 5), round(co.z, 5))
+def _canonical_key(position):
+    """A sort key that ignores float noise below 0.00001."""
+    return (round(position.x, 5), round(position.y, 5), round(position.z, 5))
 
 
-def merge_into(dst, src, slot_map=None, matrix=None):
-    """Copy src into dst in a canonical element order. Some bmesh operators
+def _canonical_face_key(face):
+    return (_canonical_key(face.calc_center_median()), _canonical_key(face.normal), len(face.verts))
+
+
+def merge_into(target, source, material_slot_map=None, matrix=None):
+    """Copy source into target in a canonical element order. Some bmesh operators
     (bevel, bisect) return elements in an order that varies from run to run;
-    sorting here keeps the exported files byte for byte reproducible."""
-    dl = paint_layer(dst)
-    sl = src.loops.layers.float_color.get("paint")
-    vmap = {}
-    for v in sorted(src.verts, key=lambda v: _ckey(v.co)):
-        vmap[v] = dst.verts.new(matrix @ v.co if matrix is not None else v.co)
-    for f in sorted(src.faces, key=lambda f: (_ckey(f.calc_center_median()), _ckey(f.normal), len(f.verts))):
-        vs = list(f.verts)
-        ls = list(f.loops)
-        k = min(range(len(vs)), key=lambda i: _ckey(vs[i].co))
-        vs = vs[k:] + vs[:k]
-        ls = ls[k:] + ls[:k]
+    sorting here keeps the exported files byte for byte reproducible.
+
+    material_slot_map[material index in source] -> material index in target."""
+    target_paint = paint_layer(target)
+    source_paint = source.loops.layers.float_color.get(PAINT_LAYER_NAME)
+    copies = {}
+    for vert in sorted(source.verts, key=lambda vert: _canonical_key(vert.co)):
+        copies[vert] = target.verts.new(matrix @ vert.co if matrix is not None else vert.co)
+    for face in sorted(source.faces, key=_canonical_face_key):
+        verts = list(face.verts)
+        loops = list(face.loops)
+        # Start every face at its canonically first corner, so the corner order is reproducible too.
+        first = min(range(len(verts)), key=lambda i: _canonical_key(verts[i].co))
+        verts = verts[first:] + verts[:first]
+        loops = loops[first:] + loops[:first]
         try:
-            nf = dst.faces.new([vmap[v] for v in vs])
+            new_face = target.faces.new([copies[vert] for vert in verts])
         except ValueError:
-            continue
-        nf.smooth = f.smooth
-        nf.material_index = slot_map[f.material_index] if slot_map else f.material_index
-        if sl is not None:
-            for ln, lo in zip(nf.loops, ls):
-                ln[dl] = lo[sl]
-    for e in src.edges:
-        if not e.smooth:
-            ne = dst.edges.get((vmap[e.verts[0]], vmap[e.verts[1]]))
-            if ne is not None:
-                ne.smooth = False
+            continue    # bmesh refuses a face it already has, or a degenerate one: leave it out
+        new_face.smooth = face.smooth
+        new_face.material_index = material_slot_map[face.material_index] if material_slot_map else face.material_index
+        if source_paint is not None:
+            for new_loop, loop in zip(new_face.loops, loops):
+                new_loop[target_paint] = loop[source_paint]
+    for edge in source.edges:
+        if not edge.smooth:
+            new_edge = target.edges.get((copies[edge.verts[0]], copies[edge.verts[1]]))
+            if new_edge is not None:
+                new_edge.smooth = False
 
 
 # --------------------------------------------------------------------------
 # Asset tree
 # --------------------------------------------------------------------------
 class Node:
-    def __init__(self, name, parent=None, origin=(0, 0, 0), empty=False, ao_cast=True, ao_recv=True,
-                 weighted=False):
+    """One glTF node of an asset: a mesh that parts are merged into, or an empty (a named point).
+
+    origin: where the node's own origin sits, in asset space.
+    casts_ao / receives_ao: whether the node shadows others / is shadowed in the vertex colour bake.
+    use_weighted_normals: face area weighted normals, which keep the flat sides of a bevelled block flat."""
+
+    def __init__(self, name, parent=None, origin=(0, 0, 0), is_empty=False, casts_ao=True, receives_ao=True,
+                 use_weighted_normals=False):
         self.name = name
         self.parent = parent
         self.origin = Vector(origin)
-        self.empty = empty
-        self.ao_cast = ao_cast
-        self.ao_recv = ao_recv
-        self.weighted = weighted
-        self.bm = None if empty else new_bm()
-        self.mats = []
+        self.is_empty = is_empty
+        self.casts_ao = casts_ao
+        self.receives_ao = receives_ao
+        self.use_weighted_normals = use_weighted_normals
+        self.geometry = None if is_empty else new_bmesh()
+        self.material_names = []
 
-    def slot(self, mat):
-        if mat not in PALETTE:
-            raise KeyError("material %r is not in the palette" % mat)
-        if mat not in self.mats:
-            self.mats.append(mat)
-        return self.mats.index(mat)
+    def material_slot(self, material_name):
+        """Index of the material in this node's material list, added to the list when it is new."""
+        if material_name not in PALETTE:
+            raise KeyError("material %r is not in the palette" % material_name)
+        if material_name not in self.material_names:
+            self.material_names.append(material_name)
+        return self.material_names.index(material_name)
 
-    def add(self, bm, mats, smooth=35.0, matrix=None, free=True):
-        """Merge a part. mats: one name, or a list indexed by face.material_index.
-        smooth: dihedral limit in degrees, 'flat', or None to keep flags."""
-        if isinstance(mats, str):
-            mats = [mats]
-        if smooth == "flat":
+    def add(self, bm, materials, smooth_angle=35.0, matrix=None, free=True):
+        """Merge a part into this node.
+
+        materials: one palette name, or a list indexed by face.material_index.
+        smooth_angle: smooth shade, with edges sharper than this many degrees kept sharp;
+            "flat" for flat shading; None to keep the smooth flags the part already has.
+        matrix: transform applied to the part while it is merged.
+        free: the part is used up and its bmesh is freed."""
+        if isinstance(materials, str):
+            materials = [materials]
+        if smooth_angle == "flat":
             shade_flat(bm)
-        elif smooth is not None:
+        elif smooth_angle is not None:
             bm.normal_update()
-            shade(bm, smooth)
-        used = {f.material_index for f in bm.faces}
-        slot_map = [self.slot(m) if i in used else 0 for i, m in enumerate(mats)]
-        merge_into(self.bm, bm, slot_map, matrix)
+            shade_smooth(bm, smooth_angle)
+        used_indices = {face.material_index for face in bm.faces}
+        slot_map = [self.material_slot(name) if index in used_indices else 0 for index, name in enumerate(materials)]
+        merge_into(self.geometry, bm, slot_map, matrix)
         if free:
             bm.free()
 
 
 class Asset:
-    def __init__(self, asset_id, root_empty=False, weighted=False):
+    """One model of the kit: a root node named after the asset id, plus child nodes."""
+
+    def __init__(self, asset_id, root_is_empty=False, use_weighted_normals=False):
         self.id = asset_id
-        self.root = Node(asset_id, empty=root_empty, weighted=weighted)
+        self.root = Node(asset_id, is_empty=root_is_empty, use_weighted_normals=use_weighted_normals)
         self.nodes = [self.root]
         # vertex colour bake settings
         self.ao_strength = 0.60
-        self.ao_dist = None        # None = automatic from asset size
+        self.ao_distance = None             # how far away a surface still occludes; None = automatic from asset size
         self.ao_gain = 2.1
-        self.ao_ground = None      # Z of a virtual ground plane that occludes
-        self.sky = 0.0             # 0..1 extra darkening of downward facing parts
-        self.meta = {}             # extra data for the manifest
+        self.ao_ground_z = None             # Z of a virtual ground plane that occludes; None = no ground
+        self.underside_darkening = 0.0      # 0..1 extra darkening of downward facing parts
+        self.meta = {}                      # extra data for the manifest
         self.notes = []
 
-    def node(self, name, parent=None, origin=(0, 0, 0), **kw):
-        n = Node(name, parent=parent or self.root, origin=origin, **kw)
-        self.nodes.append(n)
-        return n
+    def add_node(self, name, parent=None, origin=(0, 0, 0), **node_options):
+        node = Node(name, parent=parent or self.root, origin=origin, **node_options)
+        self.nodes.append(node)
+        return node
 
-    def empty(self, name, pos, parent=None):
-        return self.node(name, parent=parent, origin=pos, empty=True)
-
-
-_HEMI = []
+    def add_empty(self, name, position, parent=None):
+        return self.add_node(name, parent=parent, origin=position, is_empty=True)
 
 
-def _hemi_dirs(k=20):
-    if not _HEMI:
-        ga = pi * (3.0 - sqrt(5.0))
-        for i in range(k):
-            u = (i + 0.5) / k
-            st = sqrt(u)          # cosine weighted
-            ct = sqrt(1.0 - u)
-            ph = i * ga
-            _HEMI.append((st * cos(ph), st * sin(ph), ct))
-    return _HEMI
+_HEMISPHERE_DIRECTIONS = []
 
 
-def _basis(n):
-    a = Vector((1, 0, 0)) if abs(n.x) < 0.8 else Vector((0, 1, 0))
-    t = n.cross(a).normalized()
-    b = n.cross(t)
-    return t, b
+def _hemisphere_directions(count=20):
+    """Ray directions over the +Z hemisphere, spread on a golden angle spiral (computed once)."""
+    if not _HEMISPHERE_DIRECTIONS:
+        golden_angle = pi * (3.0 - sqrt(5.0))
+        for i in range(count):
+            u = (i + 0.5) / count
+            sin_from_pole = sqrt(u)          # cosine weighted
+            cos_from_pole = sqrt(1.0 - u)
+            turn = i * golden_angle
+            _HEMISPHERE_DIRECTIONS.append((sin_from_pole * cos(turn), sin_from_pole * sin(turn), cos_from_pole))
+    return _HEMISPHERE_DIRECTIONS
+
+
+def _tangent_frame(normal):
+    """Two unit vectors that are perpendicular to normal and to each other."""
+    helper = Vector((1, 0, 0)) if abs(normal.x) < 0.8 else Vector((0, 1, 0))
+    tangent = normal.cross(helper).normalized()
+    bitangent = normal.cross(tangent)
+    return tangent, bitangent
 
 
 def finalize(asset):
     """Create Blender objects for the asset in the current (empty) scene."""
+    objects = _create_objects(asset)
+    bpy.context.view_layer.update()
+    _apply_weighted_normals(asset, objects)
+    bpy.context.view_layer.update()
+    bake_colors(asset, objects)
+    return objects
+
+
+def _create_objects(asset):
+    """One Blender object per node, parented like the node tree. Returns {node name: object}."""
     scene = bpy.context.scene
-    objs = {}
+    objects = {}
     for node in asset.nodes:
-        if node.empty:
-            ob = bpy.data.objects.new(node.name, None)
-            ob.empty_display_size = 0.1
+        if node.is_empty:
+            obj = bpy.data.objects.new(node.name, None)
+            obj.empty_display_size = 0.1
         else:
-            bm = node.bm
+            bm = node.geometry
             if len(bm.faces) == 0:
                 raise RuntimeError("%s: node %s has no geometry" % (asset.id, node.name))
+            # Parts were added in asset space; the object's vertices are relative to its own origin.
             bmesh.ops.translate(bm, verts=bm.verts[:], vec=-node.origin)
             bm.normal_update()
-            me = bpy.data.meshes.new(node.name if node is not asset.root else asset.id)
-            bm.to_mesh(me)
+            mesh = bpy.data.meshes.new(node.name if node is not asset.root else asset.id)
+            bm.to_mesh(mesh)
             bm.free()
-            node.bm = None
-            for m in node.mats:
-                me.materials.append(get_material(m))
-            ob = bpy.data.objects.new(node.name, me)
-        scene.collection.objects.link(ob)
+            node.geometry = None
+            for material_name in node.material_names:
+                mesh.materials.append(get_material(material_name))
+            obj = bpy.data.objects.new(node.name, mesh)
+        scene.collection.objects.link(obj)
         if node.parent is not None:
-            ob.parent = objs[node.parent.name]
-            ob.location = node.origin - node.parent.origin
+            obj.parent = objects[node.parent.name]
+            obj.location = node.origin - node.parent.origin
         else:
-            ob.location = node.origin
-        objs[node.name] = ob
-    bpy.context.view_layer.update()
-    # face weighted normals for hard surface nodes
+            obj.location = node.origin
+        objects[node.name] = obj
+    return objects
+
+
+def _apply_weighted_normals(asset, objects):
+    """Bake face weighted normals into the mesh of every hard surface node."""
     for node in asset.nodes:
-        if node.empty or not node.weighted:
+        if node.is_empty or not node.use_weighted_normals:
             continue
-        ob = objs[node.name]
-        md = ob.modifiers.new("wn", "WEIGHTED_NORMAL")
-        md.keep_sharp = True
-        md.weight = 100
-        md.mode = "FACE_AREA"
-        dg = bpy.context.evaluated_depsgraph_get()
-        me2 = bpy.data.meshes.new_from_object(ob.evaluated_get(dg))
-        old = ob.data
-        name = old.name
-        ob.modifiers.clear()
-        ob.data = me2
-        bpy.data.meshes.remove(old)
-        me2.name = name
-    bpy.context.view_layer.update()
-    bake_colors(asset, objs)
-    return objs
+        obj = objects[node.name]
+        modifier = obj.modifiers.new("wn", "WEIGHTED_NORMAL")
+        modifier.keep_sharp = True
+        modifier.weight = 100
+        modifier.mode = "FACE_AREA"
+        depsgraph = bpy.context.evaluated_depsgraph_get()
+        mesh_with_normals = bpy.data.meshes.new_from_object(obj.evaluated_get(depsgraph))
+        original_mesh = obj.data
+        mesh_name = original_mesh.name
+        obj.modifiers.clear()
+        obj.data = mesh_with_normals
+        bpy.data.meshes.remove(original_mesh)
+        mesh_with_normals.name = mesh_name
 
 
-def bake_colors(asset, objs):
+def bake_colors(asset, objects):
     """Bake soft ambient occlusion (ray cast) times paint into a corner colour
     attribute named Color, which the glTF exporter writes as COLOR_0."""
-    verts = []
-    polys = []
-    lo = Vector((1e9, 1e9, 1e9))
-    hi = Vector((-1e9, -1e9, -1e9))
+    occluders, asset_size = _build_occluders(asset, objects)
+    ray_length = asset.ao_distance if asset.ao_distance else max(0.05, 0.30 * asset_size)
     for node in asset.nodes:
-        if node.empty:
+        if node.is_empty:
             continue
-        ob = objs[node.name]
-        mw = ob.matrix_world
-        base = len(verts)
-        for v in ob.data.vertices:
-            p = mw @ v.co
-            verts.append(p)
-            for k in range(3):
-                lo[k] = min(lo[k], p[k])
-                hi[k] = max(hi[k], p[k])
-        if node.ao_cast:
-            for p in ob.data.polygons:
-                polys.append([base + i for i in p.vertices])
-    size = max(hi - lo)
-    if asset.ao_ground is not None:
-        g = asset.ao_ground
-        s = size * 20
-        base = len(verts)
-        verts += [Vector((-s, -s, g)), Vector((s, -s, g)), Vector((s, s, g)), Vector((-s, s, g))]
-        polys.append([base, base + 1, base + 2, base + 3])
-    bvh = BVHTree.FromPolygons(verts, polys, all_triangles=False, epsilon=0.0)
-    dist = asset.ao_dist if asset.ao_dist else max(0.05, 0.30 * size)
-    eps = max(1e-4, dist * 0.004)
-    dirs = _hemi_dirs()
-    kn = len(dirs)
+        _bake_node_colors(asset, node, objects[node.name], occluders, ray_length)
+
+
+def _build_occluders(asset, objects):
+    """Returns (a BVH tree of every surface that casts AO, the largest side of the asset's bounding box)."""
+    points = []
+    polygons = []
+    lowest = Vector((1e9, 1e9, 1e9))
+    highest = Vector((-1e9, -1e9, -1e9))
     for node in asset.nodes:
-        if node.empty:
+        if node.is_empty:
             continue
-        ob = objs[node.name]
-        me = ob.data
-        mw = ob.matrix_world
-        rot = mw.to_3x3()
-        paint = me.color_attributes.get("paint")
-        nloops = len(me.loops)
-        pvals = [(1.0, 1.0, 1.0)] * nloops
-        if paint is not None:
-            pvals = [tuple(d.color[:3]) for d in paint.data]
-        occ_sum = [0.0] * len(me.vertices)
-        occ_cnt = [0] * len(me.vertices)
-        vnorm = [None] * len(me.vertices)
-        if node.ao_recv:
-            for poly in me.polygons:
-                n = (rot @ poly.normal).normalized()
-                c = mw @ poly.center
-                t, b = _basis(n)
-                for vi in poly.vertices:
-                    p = mw @ me.vertices[vi].co
-                    o = p + (c - p) * 0.12 + n * eps
-                    acc = 0.0
-                    for d in dirs:
-                        dv = t * d[0] + b * d[1] + n * d[2]
-                        hit = bvh.ray_cast(o, dv, dist)
-                        if hit[0] is not None:
-                            acc += 1.0 - hit[3] / dist
-                    occ_sum[vi] += acc / kn
-                    occ_cnt[vi] += 1
-        if asset.sky > 0:
-            for v in me.vertices:
-                vnorm[v.index] = (rot @ v.normal).normalized()
-        col = me.color_attributes.new("Color", "FLOAT_COLOR", "CORNER")
-        for li, loop in enumerate(me.loops):
-            vi = loop.vertex_index
-            r, g, b_ = pvals[li]
-            if node.ao_recv and occ_cnt[vi]:
-                o = min(1.0, (occ_sum[vi] / occ_cnt[vi]) * asset.ao_gain) * asset.ao_strength
-                r *= 1.0 + (AO_TINT[0] - 1.0) * o
-                g *= 1.0 + (AO_TINT[1] - 1.0) * o
-                b_ *= 1.0 + (AO_TINT[2] - 1.0) * o
-            if asset.sky > 0 and node.ao_recv:
-                s = (1.0 - (0.5 + 0.5 * vnorm[vi].z)) * asset.sky
-                r *= 1.0 + (SKY_TINT[0] - 1.0) * s
-                g *= 1.0 + (SKY_TINT[1] - 1.0) * s
-                b_ *= 1.0 + (SKY_TINT[2] - 1.0) * s
-            col.data[li].color = (min(1.0, r), min(1.0, g), min(1.0, b_), 1.0)
-        if paint is not None:
-            me.color_attributes.remove(paint)
-        col = me.color_attributes.get("Color")
-        me.color_attributes.active_color = col
-        me.color_attributes.render_color_index = me.color_attributes.find("Color")
-        me.update()
+        obj = objects[node.name]
+        to_world = obj.matrix_world
+        first_index = len(points)
+        for vert in obj.data.vertices:
+            point = to_world @ vert.co
+            points.append(point)
+            for axis in range(3):
+                lowest[axis] = min(lowest[axis], point[axis])
+                highest[axis] = max(highest[axis], point[axis])
+        if node.casts_ao:
+            for polygon in obj.data.polygons:
+                polygons.append([first_index + i for i in polygon.vertices])
+    asset_size = max(highest - lowest)
+    if asset.ao_ground_z is not None:
+        z = asset.ao_ground_z
+        half_size = asset_size * 20
+        first_index = len(points)
+        points += [Vector((-half_size, -half_size, z)), Vector((half_size, -half_size, z)),
+                   Vector((half_size, half_size, z)), Vector((-half_size, half_size, z))]
+        polygons.append([first_index, first_index + 1, first_index + 2, first_index + 3])
+    return BVHTree.FromPolygons(points, polygons, all_triangles=False, epsilon=0.0), asset_size
+
+
+def _bake_node_colors(asset, node, obj, occluders, ray_length):
+    """Write the Color attribute of one mesh node: paint, darkened by AO and by facing down."""
+    mesh = obj.data
+    to_world = obj.matrix_world
+    rotation = to_world.to_3x3()
+    paint = mesh.color_attributes.get(PAINT_LAYER_NAME)
+    paint_values = [(1.0, 1.0, 1.0)] * len(mesh.loops)
+    if paint is not None:
+        paint_values = [tuple(corner.color[:3]) for corner in paint.data]
+    occlusion_sums = [0.0] * len(mesh.vertices)     # per vertex: one sample from every face that uses it
+    sample_counts = [0] * len(mesh.vertices)
+    if node.receives_ao:
+        _sample_occlusion(mesh, to_world, rotation, occluders, ray_length, occlusion_sums, sample_counts)
+    world_normals = [None] * len(mesh.vertices)
+    if asset.underside_darkening > 0:
+        for vert in mesh.vertices:
+            world_normals[vert.index] = (rotation @ vert.normal).normalized()
+    colors = mesh.color_attributes.new(COLOR_ATTRIBUTE_NAME, "FLOAT_COLOR", "CORNER")
+    for loop_index, loop in enumerate(mesh.loops):
+        vertex_index = loop.vertex_index
+        red, green, blue = paint_values[loop_index]
+        if node.receives_ao and sample_counts[vertex_index]:
+            mean_occlusion = occlusion_sums[vertex_index] / sample_counts[vertex_index]
+            shadow = min(1.0, mean_occlusion * asset.ao_gain) * asset.ao_strength
+            red *= 1.0 + (AO_TINT[0] - 1.0) * shadow
+            green *= 1.0 + (AO_TINT[1] - 1.0) * shadow
+            blue *= 1.0 + (AO_TINT[2] - 1.0) * shadow
+        if asset.underside_darkening > 0 and node.receives_ao:
+            # 0 for a normal that points straight up, 1 for one that points straight down
+            facing_down = (1.0 - (0.5 + 0.5 * world_normals[vertex_index].z)) * asset.underside_darkening
+            red *= 1.0 + (UNDERSIDE_TINT[0] - 1.0) * facing_down
+            green *= 1.0 + (UNDERSIDE_TINT[1] - 1.0) * facing_down
+            blue *= 1.0 + (UNDERSIDE_TINT[2] - 1.0) * facing_down
+        colors.data[loop_index].color = (min(1.0, red), min(1.0, green), min(1.0, blue), 1.0)
+    if paint is not None:
+        mesh.color_attributes.remove(paint)
+    # Removing an attribute invalidates references to the others, so look Color up again.
+    colors = mesh.color_attributes.get(COLOR_ATTRIBUTE_NAME)
+    mesh.color_attributes.active_color = colors
+    mesh.color_attributes.render_color_index = mesh.color_attributes.find(COLOR_ATTRIBUTE_NAME)
+    mesh.update()
+
+
+def _sample_occlusion(mesh, to_world, rotation, occluders, ray_length, occlusion_sums, sample_counts):
+    """For every corner of every face, cast rays over the hemisphere above the face and add how much
+    of it is blocked (nearer hits count more) to the corner's vertex."""
+    surface_offset = max(1e-4, ray_length * 0.004)
+    directions = _hemisphere_directions()
+    for polygon in mesh.polygons:
+        normal = (rotation @ polygon.normal).normalized()
+        center = to_world @ polygon.center
+        tangent, bitangent = _tangent_frame(normal)
+        for vertex_index in polygon.vertices:
+            corner = to_world @ mesh.vertices[vertex_index].co
+            # Start a little inside the face and a hair above it, so the rays do not hit the face itself.
+            ray_origin = corner + (center - corner) * 0.12 + normal * surface_offset
+            blocked = 0.0
+            for direction in directions:
+                ray_direction = tangent * direction[0] + bitangent * direction[1] + normal * direction[2]
+                hit = occluders.ray_cast(ray_origin, ray_direction, ray_length)
+                if hit[0] is not None:
+                    hit_distance = hit[3]
+                    blocked += 1.0 - hit_distance / ray_length
+            occlusion_sums[vertex_index] += blocked / len(directions)
+            sample_counts[vertex_index] += 1
 
 
 def export_glb(path):

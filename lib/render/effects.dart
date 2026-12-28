@@ -18,11 +18,11 @@ class EffectMaterials {
   late final FmatMaterial ring;
 
   Future<void> load() async {
-    Future<FmatMaterial> toon(String name) async =>
+    Future<FmatMaterial> loadToon(String name) async =>
         (await loadFmatMaterial('assets/materials/toon.fmat'))..name = name;
 
     // Smoke and dust: round, soft, barely banded.
-    puff = await toon('fx_puff');
+    puff = await loadToon('fx_puff');
     // Mostly self-lit, so overlapping blobs merge into one cloud shape
     // with only a hint of shade underneath.
     puff.parameters
@@ -33,14 +33,14 @@ class EffectMaterials {
       ..setFloat('rim_strength', 0.0)
       ..setVec3('shadow_tint', vm.Vector3(1.0, 0.98, 1.15));
 
-    debris = await toon('fx_debris');
+    debris = await loadToon('fx_debris');
     debris.parameters
       ..setFloat('band2', 0.2)
       ..setFloat('rim_strength', 0.2);
 
     // Glass shards: bright, glinting, a little self-lit so they sparkle
     // even in shadow.
-    shard = await toon('fx_shard');
+    shard = await loadToon('fx_shard');
     shard.parameters
       ..setFloat('glow', 0.45)
       ..setFloat('spec_strength', 3.0)
@@ -84,52 +84,86 @@ class Effects {
   Effects(this.materials) {
     puffs = ParticlePool(
       'fx_puffs',
-      420,
-      geometry: IcosphereGeometry(radius: 0.5, subdivisions: 2),
+      capacity: 420,
+      geometry: _ballGeometry(),
       material: materials.puff,
       spins: false,
     );
-    chips = ParticlePool('fx_chips', 220, geometry: _chipGeometry(), material: materials.debris);
+    chips = ParticlePool(
+      'fx_chips',
+      capacity: 220,
+      geometry: _chipGeometry(),
+      material: materials.debris,
+    );
     splinters = ParticlePool(
       'fx_splinters',
-      220,
+      capacity: 220,
       geometry: CuboidGeometry(vm.Vector3(1.0, 0.16, 0.24)),
       material: materials.debris,
     );
-    shards = ParticlePool('fx_shards', 220, geometry: _shardGeometry(), material: materials.shard);
-    stars = ParticlePool('fx_stars', 64, geometry: _starGeometry(), material: materials.glow);
+    shards = ParticlePool(
+      'fx_shards',
+      capacity: 220,
+      geometry: _shardGeometry(),
+      material: materials.shard,
+    );
+    stars = ParticlePool(
+      'fx_stars',
+      capacity: 64,
+      geometry: _starGeometry(),
+      material: materials.glow,
+    );
     confetti = ParticlePool(
       'fx_confetti',
-      420,
+      capacity: 420,
       geometry: _confettiGeometry(),
       material: materials.paper,
     );
     fire = ParticlePool(
       'fx_fire',
-      72,
-      geometry: IcosphereGeometry(radius: 0.5, subdivisions: 2),
+      capacity: 72,
+      geometry: _ballGeometry(),
       material: materials.fire,
       spins: false,
     );
     flashes = ParticlePool(
       'fx_flashes',
-      16,
-      geometry: IcosphereGeometry(radius: 0.5, subdivisions: 2),
+      capacity: 16,
+      geometry: _ballGeometry(),
       material: materials.flash,
       spins: false,
     );
-    rings = ParticlePool('fx_rings', 16, geometry: _ringGeometry(), material: materials.ring);
-    _pools = [puffs, chips, splinters, shards, stars, confetti, fire, flashes, rings];
+    rings = ParticlePool(
+      'fx_rings',
+      capacity: 16,
+      geometry: _ringGeometry(),
+      material: materials.ring,
+    );
+    _pools = [
+      puffs,
+      chips,
+      splinters,
+      shards,
+      stars,
+      confetti,
+      fire,
+      flashes,
+      rings,
+    ];
     for (final pool in _pools) {
       root.add(pool.node);
     }
 
     // The explosion's light lives in the scene the whole time at zero
     // brightness, so going off never changes what the shaders must handle.
-    _blast = PointLight(color: vm.Vector3(1.0, 0.62, 0.25), intensity: 0, range: 14);
-    _blastNode = Node(name: 'fx_blast_light')
-      ..addComponent(PointLightComponent(_blast));
-    root.add(_blastNode);
+    _blastLight = PointLight(
+      color: vm.Vector3(1.0, 0.62, 0.25),
+      intensity: 0,
+      range: 14,
+    );
+    _blastLightNode = Node(name: 'fx_blast_light')
+      ..addComponent(PointLightComponent(_blastLight));
+    root.add(_blastLightNode);
     root.addComponent(_EffectsDriver(this));
   }
 
@@ -138,12 +172,26 @@ class Effects {
   /// Parent of every effect. Add it to the scene once.
   final Node root = Node(name: 'effects');
 
-  late final ParticlePool puffs, chips, splinters, shards, stars, confetti, fire, flashes, rings;
+  late final ParticlePool puffs,
+      chips,
+      splinters,
+      shards,
+      stars,
+      confetti,
+      fire,
+      flashes,
+      rings;
   late final List<ParticlePool> _pools;
-  late final PointLight _blast;
-  late final Node _blastNode;
-  double _blastTime = 1;
-  double _blastPeak = 0;
+
+  late final PointLight _blastLight;
+  late final Node _blastLightNode;
+
+  /// How long the explosion's light takes to die away.
+  static const double _blastFadeSeconds = 0.4;
+
+  /// Seconds since the last explosion. Starts past the fade: no blast yet.
+  double _blastAgeSeconds = 1;
+  double _blastPeakIntensity = 0;
 
   final math.Random _random = math.Random(7);
 
@@ -152,15 +200,36 @@ class Effects {
   static const int _impactBudgetPerFrame = 28;
   int _impactBudget = _impactBudgetPerFrame;
 
+  /// Contacts slower than this (m/s) raise no dust at all.
+  static const double _quietImpactSpeed = 1.5;
+
+  /// This much faster than [_quietImpactSpeed] (m/s), an impact is at full
+  /// strength.
+  static const double _impactSpeedRange = 18.0;
+
+  /// Impact strength (0 to 1) above which pieces chip off the block, and
+  /// above which the impact also flashes.
+  static const double _chippingImpactStrength = 0.22;
+  static const double _flashingImpactStrength = 0.55;
+
   // Rocks in flight, puffing a dotted smoke trail behind them.
-  final List<Node?> _rocks = List.filled(4, null);
-  final List<double> _rockTime = List.filled(4, 0);
-  final List<double> _rockPuff = List.filled(4, 0);
+  static const int _maxTrackedRocks = 4;
+  static const double _rockTrailSeconds = 2.2;
+  static const double _rockPuffIntervalSeconds = 0.045;
+  final List<Node?> _trackedRocks = List.filled(_maxTrackedRocks, null);
+  final List<double> _rockTrackedSeconds = List.filled(_maxTrackedRocks, 0);
+  final List<double> _rockSecondsToNextPuff = List.filled(_maxTrackedRocks, 0);
+  final vm.Vector3 _rockPosition = vm.Vector3.zero();
 
   // Bursts scheduled for later (confetti volleys).
-  final List<_Burst> _bursts = List.generate(12, (_) => _Burst());
+  static const int _maxScheduledBursts = 12;
+  static const int _confettiPiecesPerBurst = 52;
+  final List<_ScheduledBurst> _bursts = List.generate(
+    _maxScheduledBursts,
+    (_) => _ScheduledBurst(),
+  );
 
-  static final vm.Vector3 _dust = vm.Vector3(0.62, 0.52, 0.34);
+  static final vm.Vector3 _groundDust = vm.Vector3(0.62, 0.52, 0.34);
   static final vm.Vector3 _woodDust = vm.Vector3(0.86, 0.66, 0.40);
   static final vm.Vector3 _stoneDust = vm.Vector3(0.74, 0.78, 0.86);
   static final vm.Vector3 _glassDust = vm.Vector3(0.75, 1.0, 0.92);
@@ -185,374 +254,610 @@ class Effects {
     [1.0, 1.0, 1.0],
   ];
 
-  double _r(double a, double b) => a + (b - a) * _random.nextDouble();
+  static vm.Vector3 _dustColorOf(BlockMaterial? material) => switch (material) {
+    null => _groundDust,
+    BlockMaterial.wood => _woodDust,
+    BlockMaterial.stone => _stoneDust,
+    BlockMaterial.glass => _glassDust,
+    BlockMaterial.tnt => _tntDust,
+  };
+
+  double _randomBetween(double min, double max) =>
+      min + (max - min) * _random.nextDouble();
 
   /// Throwaway nodes that draw one piece of every effect, for warm-up.
   List<Node> warmUpNodes() => [for (final pool in _pools) pool.warmUpNode()];
 
   // ---- Spawners -----------------------------------------------------
+  //
+  // Each claims one particle slot in a pool and sets that particle up.
+  // Speeds are in m/s, sizes in meters, lifetimes in seconds.
 
-  void _puff(
-    vm.Vector3 at,
+  /// A soft blob of smoke or dust that drifts out from [position].
+  ///
+  /// [upwardShare] is its upward speed as a share of [speed], [lift] how
+  /// hard it floats upward afterwards, [spread] how far from [position] it
+  /// may start, and [shadeVariation] how much lighter or darker than
+  /// [color] it may be.
+  void _spawnPuff(
+    vm.Vector3 position,
     vm.Vector3 color, {
     required double speed,
     required double size,
-    required double life,
-    double up = 0.5,
+    required double lifetime,
+    double upwardShare = 0.5,
     double lift = 0.6,
     double spread = 0.2,
-    double shade = 0.12,
+    double shadeVariation = 0.12,
   }) {
-    final a = _r(0, math.pi * 2);
-    final s = puffs.sim;
-    final i = s.spawn(
-      x: at.x + math.cos(a) * spread * _r(0, 1),
-      y: at.y + _r(0, spread),
-      z: at.z + math.sin(a) * spread * _r(0, 1),
-      lifetime: life * _r(0.75, 1.2),
+    final heading = _randomBetween(0, math.pi * 2);
+    final sim = puffs.sim;
+    final slot = sim.spawn(
+      x: position.x + math.cos(heading) * spread * _randomBetween(0, 1),
+      y: position.y + _randomBetween(0, spread),
+      z: position.z + math.sin(heading) * spread * _randomBetween(0, 1),
+      lifetime: lifetime * _randomBetween(0.75, 1.2),
       size: size * 0.5,
     );
-    s.size1[i] = size * _r(0.8, 1.25);
-    final v = speed * _r(0.45, 1.0);
-    s.vx[i] = math.cos(a) * v;
-    s.vz[i] = math.sin(a) * v;
-    s.vy[i] = speed * up * _r(0.3, 1.0);
-    s.drag[i] = 3.2;
-    s.gravity[i] = -lift;
-    final k = 1.0 + _r(-shade, shade);
-    s.red[i] = color.x * k;
-    s.green[i] = color.y * k;
-    s.blue[i] = color.z * k;
-    puffs.commitColor(i);
+    sim.endSize[slot] = size * _randomBetween(0.8, 1.25);
+    final outwardSpeed = speed * _randomBetween(0.45, 1.0);
+    sim.vx[slot] = math.cos(heading) * outwardSpeed;
+    sim.vz[slot] = math.sin(heading) * outwardSpeed;
+    sim.vy[slot] = speed * upwardShare * _randomBetween(0.3, 1.0);
+    sim.drag[slot] = 3.2;
+    // Negative gravity: smoke rises.
+    sim.gravity[slot] = -lift;
+    _setShadedColor(sim, slot, color, shadeVariation);
+    puffs.commitColor(slot);
     puffs.wake();
   }
 
-  void _debris(
+  /// A solid piece from [pool] thrown out of [position]: it falls, bounces,
+  /// tumbles and shrinks away.
+  ///
+  /// [pushX] and [pushZ] are added to its sideways velocity; the other
+  /// options are as for [_spawnPuff].
+  void _spawnDebris(
     ParticlePool pool,
-    vm.Vector3 at,
+    vm.Vector3 position,
     vm.Vector3 color, {
     required double speed,
     required double size,
-    double life = 1.6,
-    double up = 0.9,
-    double shade = 0.18,
-    double dirX = 0,
-    double dirZ = 0,
+    double lifetime = 1.6,
+    double upwardShare = 0.9,
+    double shadeVariation = 0.18,
+    double pushX = 0,
+    double pushZ = 0,
   }) {
-    final a = _r(0, math.pi * 2);
-    final s = pool.sim;
-    final i = s.spawn(
-      x: at.x,
-      y: at.y,
-      z: at.z,
-      lifetime: life * _r(0.7, 1.3),
-      size: size * _r(0.6, 1.3),
+    final heading = _randomBetween(0, math.pi * 2);
+    final sim = pool.sim;
+    final slot = sim.spawn(
+      x: position.x,
+      y: position.y,
+      z: position.z,
+      lifetime: lifetime * _randomBetween(0.7, 1.3),
+      size: size * _randomBetween(0.6, 1.3),
     );
-    final v = speed * _r(0.35, 1.0);
-    s.vx[i] = math.cos(a) * v + dirX;
-    s.vz[i] = math.sin(a) * v + dirZ;
-    s.vy[i] = speed * up * _r(0.4, 1.1);
-    s.gravity[i] = 14.0;
-    s.drag[i] = 0.25;
-    s.bounce[i] = 0.38;
-    s.curve[i] = SizeCurve.shrinkLate.index;
-    final ax = _r(-1, 1), ay = _r(-1, 1), az = _r(-1, 1);
-    final len = math.sqrt(ax * ax + ay * ay + az * az) + 1e-6;
-    s.axisX[i] = ax / len;
-    s.axisY[i] = ay / len;
-    s.axisZ[i] = az / len;
-    s.angle[i] = _r(0, 6.28);
-    s.spin[i] = _r(-14, 14);
-    final k = 1.0 + _r(-shade, shade);
-    s.red[i] = color.x * k;
-    s.green[i] = color.y * k;
-    s.blue[i] = color.z * k;
-    pool.commitColor(i);
+    final outwardSpeed = speed * _randomBetween(0.35, 1.0);
+    sim.vx[slot] = math.cos(heading) * outwardSpeed + pushX;
+    sim.vz[slot] = math.sin(heading) * outwardSpeed + pushZ;
+    sim.vy[slot] = speed * upwardShare * _randomBetween(0.4, 1.1);
+    sim.gravity[slot] = 14.0;
+    sim.drag[slot] = 0.25;
+    sim.bounce[slot] = 0.38;
+    sim.curve[slot] = SizeCurve.shrinkLate.index;
+    _setRandomTumble(sim, slot, maxSpin: 14);
+    _setShadedColor(sim, slot, color, shadeVariation);
+    pool.commitColor(slot);
     pool.wake();
   }
 
-  void _flash(vm.Vector3 at, double size, double life, vm.Vector3 color) {
-    final s = flashes.sim;
-    final i = s.spawn(x: at.x, y: at.y, z: at.z, lifetime: life, size: size * 0.25);
-    s.size1[i] = size;
-    s.curve[i] = SizeCurve.grow.index;
-    s.fade[i] = 1;
-    s.red[i] = color.x;
-    s.green[i] = color.y;
-    s.blue[i] = color.z;
-    flashes.commitColor(i);
+  /// A ball of light that swells to [size] and fades out.
+  void _spawnFlash(
+    vm.Vector3 position, {
+    required double size,
+    required double lifetime,
+    required vm.Vector3 color,
+  }) {
+    final sim = flashes.sim;
+    final slot = sim.spawn(
+      x: position.x,
+      y: position.y,
+      z: position.z,
+      lifetime: lifetime,
+      size: size * 0.25,
+    );
+    sim.endSize[slot] = size;
+    sim.curve[slot] = SizeCurve.grow.index;
+    sim.fade[slot] = 1;
+    _setColor(sim, slot, color);
+    flashes.commitColor(slot);
     flashes.wake();
   }
 
-  void _ring(vm.Vector3 at, double size, double life, vm.Vector3 color, double alpha) {
-    final s = rings.sim;
+  /// A shock ring on the ground that widens to [size] and fades out.
+  void _spawnRing(
+    vm.Vector3 position, {
+    required double size,
+    required double lifetime,
+    required vm.Vector3 color,
+    required double alpha,
+  }) {
+    final sim = rings.sim;
     // Just above the ground so it never shares the ground's plane.
-    final i = s.spawn(
-      x: at.x,
-      y: math.max(at.y, 0.0) + 0.04,
-      z: at.z,
-      lifetime: life,
+    final slot = sim.spawn(
+      x: position.x,
+      y: math.max(position.y, 0.0) + 0.04,
+      z: position.z,
+      lifetime: lifetime,
       size: size * 0.15,
     );
-    s.size1[i] = size;
-    s.curve[i] = SizeCurve.grow.index;
-    s.fade[i] = 1;
-    s.red[i] = color.x;
-    s.green[i] = color.y;
-    s.blue[i] = color.z;
-    s.alpha[i] = alpha;
-    rings.commitColor(i);
+    sim.endSize[slot] = size;
+    sim.curve[slot] = SizeCurve.grow.index;
+    sim.fade[slot] = 1;
+    _setColor(sim, slot, color);
+    sim.alpha[slot] = alpha;
+    rings.commitColor(slot);
     rings.wake();
   }
 
-  void _star(vm.Vector3 at, double speed, double size) {
-    final a = _r(0, math.pi * 2);
-    final s = stars.sim;
-    final i = s.spawn(x: at.x, y: at.y, z: at.z, lifetime: _r(0.7, 1.0), size: size);
-    s.vx[i] = math.cos(a) * speed * _r(0.5, 1.0);
-    s.vz[i] = math.sin(a) * speed * _r(0.5, 1.0) * 0.4;
-    s.vy[i] = speed * _r(0.9, 1.5);
-    s.gravity[i] = 9.0;
-    s.drag[i] = 1.2;
-    s.curve[i] = SizeCurve.pop.index;
+  /// A yellow star tossed up out of [position], spinning as it falls.
+  void _spawnStar(
+    vm.Vector3 position, {
+    required double speed,
+    required double size,
+  }) {
+    final heading = _randomBetween(0, math.pi * 2);
+    final sim = stars.sim;
+    final slot = sim.spawn(
+      x: position.x,
+      y: position.y,
+      z: position.z,
+      lifetime: _randomBetween(0.7, 1.0),
+      size: size,
+    );
+    sim.vx[slot] = math.cos(heading) * speed * _randomBetween(0.5, 1.0);
+    sim.vz[slot] = math.sin(heading) * speed * _randomBetween(0.5, 1.0) * 0.4;
+    sim.vy[slot] = speed * _randomBetween(0.9, 1.5);
+    sim.gravity[slot] = 9.0;
+    sim.drag[slot] = 1.2;
+    sim.curve[slot] = SizeCurve.pop.index;
     // Spin in the plane facing down the field, toward the player.
-    s.axisX[i] = 0;
-    s.axisY[i] = 0;
-    s.axisZ[i] = 1;
-    s.angle[i] = _r(0, 6.28);
-    s.spin[i] = _r(-9, 9);
-    s.red[i] = _starYellow.x;
-    s.green[i] = _starYellow.y;
-    s.blue[i] = _starYellow.z;
-    stars.commitColor(i);
+    sim.axisX[slot] = 0;
+    sim.axisY[slot] = 0;
+    sim.axisZ[slot] = 1;
+    sim.angle[slot] = _randomBetween(0, 6.28);
+    sim.spin[slot] = _randomBetween(-9, 9);
+    _setColor(sim, slot, _starYellow);
+    stars.commitColor(slot);
     stars.wake();
   }
 
-  void _confettiBurst(vm.Vector3 at, int count) {
-    final s = confetti.sim;
-    for (var n = 0; n < count; n++) {
-      final a = _r(0, math.pi * 2);
-      final i = s.spawn(x: at.x, y: at.y, z: at.z, lifetime: _r(2.2, 3.6), size: _r(0.14, 0.26));
-      final out = _r(1.5, 6.5);
-      s.vx[i] = math.cos(a) * out;
-      s.vz[i] = math.sin(a) * out;
-      s.vy[i] = _r(8, 15);
-      s.gravity[i] = 7.0;
-      s.drag[i] = 1.7;
-      s.curve[i] = SizeCurve.shrinkLate.index;
-      final ax = _r(-1, 1), ay = _r(-0.3, 0.3), az = _r(-1, 1);
-      final len = math.sqrt(ax * ax + ay * ay + az * az) + 1e-6;
-      s.axisX[i] = ax / len;
-      s.axisY[i] = ay / len;
-      s.axisZ[i] = az / len;
-      s.angle[i] = _r(0, 6.28);
-      s.spin[i] = _r(-16, 16);
-      final c = _confettiColors[_random.nextInt(_confettiColors.length)];
-      s.red[i] = c[0];
-      s.green[i] = c[1];
-      s.blue[i] = c[2];
-      confetti.commitColor(i);
+  /// [pieceCount] pieces of paper shot up out of [position] to flutter
+  /// down, with a few stars.
+  void _spawnConfettiBurst(vm.Vector3 position, int pieceCount) {
+    final sim = confetti.sim;
+    for (var piece = 0; piece < pieceCount; piece++) {
+      final heading = _randomBetween(0, math.pi * 2);
+      final slot = sim.spawn(
+        x: position.x,
+        y: position.y,
+        z: position.z,
+        lifetime: _randomBetween(2.2, 3.6),
+        size: _randomBetween(0.14, 0.26),
+      );
+      final outwardSpeed = _randomBetween(1.5, 6.5);
+      sim.vx[slot] = math.cos(heading) * outwardSpeed;
+      sim.vz[slot] = math.sin(heading) * outwardSpeed;
+      sim.vy[slot] = _randomBetween(8, 15);
+      sim.gravity[slot] = 7.0;
+      sim.drag[slot] = 1.7;
+      sim.curve[slot] = SizeCurve.shrinkLate.index;
+      // A nearly level axis: the paper flips over instead of spinning flat.
+      _setRandomTumble(sim, slot, maxAxisY: 0.3, maxSpin: 16);
+      final color = _confettiColors[_random.nextInt(_confettiColors.length)];
+      sim.red[slot] = color[0];
+      sim.green[slot] = color[1];
+      sim.blue[slot] = color[2];
+      confetti.commitColor(slot);
     }
     confetti.wake();
-    for (var n = 0; n < 3; n++) {
-      _star(at, 7.0, 0.5);
+    for (var star = 0; star < 3; star++) {
+      _spawnStar(position, speed: 7.0, size: 0.5);
     }
+  }
+
+  /// Sets particle [slot] turning about a random axis, from a random angle,
+  /// at up to [maxSpin] radians per second either way. [maxAxisY] below 1
+  /// keeps the axis closer to level.
+  void _setRandomTumble(
+    ParticleSim sim,
+    int slot, {
+    double maxAxisY = 1,
+    required double maxSpin,
+  }) {
+    final axisX = _randomBetween(-1, 1);
+    final axisY = _randomBetween(-maxAxisY, maxAxisY);
+    final axisZ = _randomBetween(-1, 1);
+    // The tiny extra length keeps an all-zero axis from dividing by zero.
+    final length =
+        math.sqrt(axisX * axisX + axisY * axisY + axisZ * axisZ) + 1e-6;
+    sim.axisX[slot] = axisX / length;
+    sim.axisY[slot] = axisY / length;
+    sim.axisZ[slot] = axisZ / length;
+    sim.angle[slot] = _randomBetween(0, 6.28);
+    sim.spin[slot] = _randomBetween(-maxSpin, maxSpin);
+  }
+
+  static void _setColor(ParticleSim sim, int slot, vm.Vector3 color) {
+    sim.red[slot] = color.x;
+    sim.green[slot] = color.y;
+    sim.blue[slot] = color.z;
+  }
+
+  /// Gives particle [slot] the [color], randomly lighter or darker by up to
+  /// [shadeVariation], so a cloud of pieces does not look stamped out.
+  void _setShadedColor(
+    ParticleSim sim,
+    int slot,
+    vm.Vector3 color,
+    double shadeVariation,
+  ) {
+    final brightness = 1.0 + _randomBetween(-shadeVariation, shadeVariation);
+    sim.red[slot] = color.x * brightness;
+    sim.green[slot] = color.y * brightness;
+    sim.blue[slot] = color.z * brightness;
   }
 
   // ---- The game's events ---------------------------------------------
 
   /// Something hit something at [position] with closing [speed] in m/s.
   void impact(vm.Vector3 position, double speed, BlockMaterial? material) {
-    if (speed < 1.5 || _impactBudget <= 0) return;
-    final k = ((speed - 1.5) / 18.0).clamp(0.0, 1.0);
-    final dust = switch (material) {
-      null => _dust,
-      BlockMaterial.wood => _woodDust,
-      BlockMaterial.stone => _stoneDust,
-      BlockMaterial.glass => _glassDust,
-      BlockMaterial.tnt => _tntDust,
-    };
-    final puffCount = math.min(3 + (k * 8).round(), _impactBudget);
-    for (var n = 0; n < puffCount; n++) {
-      _puff(
+    if (speed < _quietImpactSpeed || _impactBudget <= 0) return;
+    // 0 for the gentlest impact that shows, 1 for the hardest.
+    final strength = ((speed - _quietImpactSpeed) / _impactSpeedRange).clamp(
+      0.0,
+      1.0,
+    );
+    _spawnImpactDust(position, strength, material);
+    if (strength > _chippingImpactStrength &&
+        material != null &&
+        _impactBudget > 0) {
+      _spawnImpactDebris(position, strength, material);
+    }
+    if (strength > _flashingImpactStrength) {
+      _spawnFlash(
         position,
-        dust,
-        speed: 1.0 + k * 3.6,
-        size: 0.26 + k * 0.42,
-        life: 0.45 + k * 0.4,
-        up: material == null ? 0.35 : 0.5,
-        spread: 0.12 + k * 0.2,
+        size: 0.9 + strength * 0.9,
+        lifetime: 0.12,
+        color: _smokeWhite,
+      );
+      if (material == null) {
+        _spawnRing(
+          position,
+          size: 2.0 + strength * 2.0,
+          lifetime: 0.35,
+          color: _smokeWhite,
+          alpha: 0.5,
+        );
+      }
+    }
+  }
+
+  void _spawnImpactDust(
+    vm.Vector3 position,
+    double strength,
+    BlockMaterial? material,
+  ) {
+    final dustColor = _dustColorOf(material);
+    final puffCount = math.min(3 + (strength * 8).round(), _impactBudget);
+    for (var puff = 0; puff < puffCount; puff++) {
+      _spawnPuff(
+        position,
+        dustColor,
+        speed: 1.0 + strength * 3.6,
+        size: 0.26 + strength * 0.42,
+        lifetime: 0.45 + strength * 0.4,
+        upwardShare: material == null ? 0.35 : 0.5,
+        spread: 0.12 + strength * 0.2,
       );
     }
     _impactBudget -= puffCount;
-    if (k > 0.22 && material != null && _impactBudget > 0) {
-      final pieces = math.min((k * 5).round(), _impactBudget);
-      for (var n = 0; n < pieces; n++) {
-        switch (material) {
-          case BlockMaterial.wood:
-            _debris(splinters, position, _r(0, 1) < 0.5 ? _wood : _woodDark, speed: 2 + k * 5, size: 0.22);
-          case BlockMaterial.stone:
-            _debris(chips, position, _stone, speed: 2 + k * 4, size: 0.14);
-          case BlockMaterial.glass:
-            _debris(shards, position, _glass, speed: 2 + k * 5, size: 0.16);
-          case BlockMaterial.tnt:
-            _debris(splinters, position, _tnt, speed: 2 + k * 5, size: 0.2);
-        }
+  }
+
+  void _spawnImpactDebris(
+    vm.Vector3 position,
+    double strength,
+    BlockMaterial material,
+  ) {
+    final pieceCount = math.min((strength * 5).round(), _impactBudget);
+    for (var piece = 0; piece < pieceCount; piece++) {
+      switch (material) {
+        case BlockMaterial.wood:
+          _spawnDebris(
+            splinters,
+            position,
+            _randomBetween(0, 1) < 0.5 ? _wood : _woodDark,
+            speed: 2 + strength * 5,
+            size: 0.22,
+          );
+        case BlockMaterial.stone:
+          _spawnDebris(
+            chips,
+            position,
+            _stone,
+            speed: 2 + strength * 4,
+            size: 0.14,
+          );
+        case BlockMaterial.glass:
+          _spawnDebris(
+            shards,
+            position,
+            _glass,
+            speed: 2 + strength * 5,
+            size: 0.16,
+          );
+        case BlockMaterial.tnt:
+          _spawnDebris(
+            splinters,
+            position,
+            _tnt,
+            speed: 2 + strength * 5,
+            size: 0.2,
+          );
       }
-      _impactBudget -= pieces;
     }
-    if (k > 0.55) {
-      _flash(position, 0.9 + k * 0.9, 0.12, _smokeWhite);
-      if (material == null) _ring(position, 2.0 + k * 2.0, 0.35, _smokeWhite, 0.5);
-    }
+    _impactBudget -= pieceCount;
   }
 
   /// A block of [kind] at [worldTransform] broke apart.
   void blockShattered(BlockKind kind, vm.Matrix4 worldTransform) {
-    final half = kind.size * 0.5;
+    final halfSize = kind.size * 0.5;
     // Count by the block's largest face, so a thin pane still makes plenty.
-    final s = kind.size;
-    final face = math.max(s.x * s.y, math.max(s.y * s.z, s.x * s.z));
-    final count = (12 + face * 14).clamp(12, 36).round();
-    final point = vm.Vector3.zero();
+    final size = kind.size;
+    final largestFaceArea = math.max(
+      size.x * size.y,
+      math.max(size.y * size.z, size.x * size.z),
+    );
+    final pieceCount = (12 + largestFaceArea * 14).clamp(12, 36).round();
     final center = worldTransform.getTranslation();
-    for (var n = 0; n < count; n++) {
+
+    final point = vm.Vector3.zero();
+    void movePointToRandomSpotInBlock() {
       point.setValues(
-        _r(-half.x, half.x),
-        _r(-half.y, half.y),
-        _r(-half.z, half.z),
+        _randomBetween(-halfSize.x, halfSize.x),
+        _randomBetween(-halfSize.y, halfSize.y),
+        _randomBetween(-halfSize.z, halfSize.z),
       );
       worldTransform.transform3(point);
+    }
+
+    for (var piece = 0; piece < pieceCount; piece++) {
+      movePointToRandomSpotInBlock();
       // Pieces fly away from the middle of the block.
-      final ox = (point.x - center.x) * 3.0, oz = (point.z - center.z) * 3.0;
+      final pushX = (point.x - center.x) * 3.0;
+      final pushZ = (point.z - center.z) * 3.0;
       switch (kind.material) {
         case BlockMaterial.glass:
-          _debris(shards, point, _glass, speed: 3.2, size: 0.26, life: 1.5, dirX: ox, dirZ: oz, shade: 0.25);
+          _spawnDebris(
+            shards,
+            point,
+            _glass,
+            speed: 3.2,
+            size: 0.26,
+            lifetime: 1.5,
+            pushX: pushX,
+            pushZ: pushZ,
+            shadeVariation: 0.25,
+          );
         case BlockMaterial.wood:
-          _debris(splinters, point, n.isEven ? _wood : _woodDark, speed: 3.0, size: 0.34, life: 1.7, dirX: ox, dirZ: oz);
+          _spawnDebris(
+            splinters,
+            point,
+            piece.isEven ? _wood : _woodDark,
+            speed: 3.0,
+            size: 0.34,
+            lifetime: 1.7,
+            pushX: pushX,
+            pushZ: pushZ,
+          );
         case BlockMaterial.stone:
-          _debris(chips, point, _stone, speed: 2.6, size: 0.24, life: 1.7, dirX: ox, dirZ: oz);
+          _spawnDebris(
+            chips,
+            point,
+            _stone,
+            speed: 2.6,
+            size: 0.24,
+            lifetime: 1.7,
+            pushX: pushX,
+            pushZ: pushZ,
+          );
         case BlockMaterial.tnt:
-          _debris(splinters, point, n.isEven ? _tnt : _woodDark, speed: 6.0, size: 0.3, life: 1.6, dirX: ox, dirZ: oz);
+          _spawnDebris(
+            splinters,
+            point,
+            piece.isEven ? _tnt : _woodDark,
+            speed: 6.0,
+            size: 0.3,
+            lifetime: 1.6,
+            pushX: pushX,
+            pushZ: pushZ,
+          );
       }
     }
-    final dust = switch (kind.material) {
-      BlockMaterial.glass => _glassDust,
-      BlockMaterial.wood => _woodDust,
-      BlockMaterial.stone => _stoneDust,
-      BlockMaterial.tnt => _tntDust,
-    };
-    for (var n = 0; n < 9; n++) {
-      point.setValues(_r(-half.x, half.x), _r(-half.y, half.y), _r(-half.z, half.z));
-      worldTransform.transform3(point);
-      _puff(point, dust, speed: 1.8, size: 0.5, life: 0.6);
+
+    final dustColor = _dustColorOf(kind.material);
+    for (var puff = 0; puff < 9; puff++) {
+      movePointToRandomSpotInBlock();
+      _spawnPuff(point, dustColor, speed: 1.8, size: 0.5, lifetime: 0.6);
     }
     if (kind.material == BlockMaterial.glass) {
-      _flash(center, 1.6, 0.14, _glassDust);
+      _spawnFlash(center, size: 1.6, lifetime: 0.14, color: _glassDust);
     }
   }
 
   /// A little person vanished from [position]: a burst of white smoke with
   /// a few stars thrown up out of it.
   void villagerPoof(vm.Vector3 position) {
-    for (var n = 0; n < 12; n++) {
-      _puff(
+    for (var puff = 0; puff < 12; puff++) {
+      _spawnPuff(
         position,
         _smokeWhite,
         speed: 4.2,
         size: 0.62,
-        life: 0.7,
-        up: 0.6,
+        lifetime: 0.7,
+        upwardShare: 0.6,
         lift: 1.4,
         spread: 0.15,
-        shade: 0.05,
+        shadeVariation: 0.05,
       );
     }
-    for (var n = 0; n < 5; n++) {
-      _star(position, 4.2, 0.34);
+    for (var star = 0; star < 5; star++) {
+      _spawnStar(position, speed: 4.2, size: 0.34);
     }
-    _flash(position, 1.5, 0.14, _smokeWhite);
-    _ring(position, 2.6, 0.4, _smokeWhite, 0.55);
+    _spawnFlash(position, size: 1.5, lifetime: 0.14, color: _smokeWhite);
+    _spawnRing(
+      position,
+      size: 2.6,
+      lifetime: 0.4,
+      color: _smokeWhite,
+      alpha: 0.55,
+    );
   }
 
   /// A TNT crate went off at [position], reaching [radius] meters.
   void explosion(vm.Vector3 position, double radius) {
+    // How big the fire, smoke and debris are next to a 3 m blast's.
     final scale = (radius / 3.0).clamp(0.6, 2.5);
-    _flash(position, radius * 1.5, 0.2, vm.Vector3(1.0, 0.85, 0.55));
-    _flash(position, radius * 0.8, 0.3, vm.Vector3(1.0, 0.6, 0.2));
-    _ring(position, radius * 2.2, 0.5, vm.Vector3(1.0, 0.9, 0.7), 0.7);
+    _spawnFlash(
+      position,
+      size: radius * 1.5,
+      lifetime: 0.2,
+      color: vm.Vector3(1.0, 0.85, 0.55),
+    );
+    _spawnFlash(
+      position,
+      size: radius * 0.8,
+      lifetime: 0.3,
+      color: vm.Vector3(1.0, 0.6, 0.2),
+    );
+    _spawnRing(
+      position,
+      size: radius * 2.2,
+      lifetime: 0.5,
+      color: vm.Vector3(1.0, 0.9, 0.7),
+      alpha: 0.7,
+    );
+    _spawnFireball(position, scale);
+    _spawnBlastSmoke(position, scale);
+    _spawnBlastDebris(position, scale);
+    _lightBlast(position, radius, scale);
+  }
 
-    // Fireball: hot blobs that swell and vanish fast.
-    final f = fire.sim;
-    for (var n = 0; n < 14; n++) {
-      final a = _r(0, math.pi * 2);
-      final e = _r(-0.2, 1.0);
-      final i = f.spawn(
+  // Hot blobs that swell and vanish fast.
+  void _spawnFireball(vm.Vector3 position, double scale) {
+    final sim = fire.sim;
+    for (var blob = 0; blob < 14; blob++) {
+      final heading = _randomBetween(0, math.pi * 2);
+      final upwardShare = _randomBetween(-0.2, 1.0);
+      final slot = sim.spawn(
         x: position.x,
         y: position.y,
         z: position.z,
-        lifetime: _r(0.28, 0.5),
+        lifetime: _randomBetween(0.28, 0.5),
         size: 0.5 * scale,
       );
-      f.size1[i] = _r(1.1, 1.9) * scale;
-      final v = _r(3, 8) * scale;
-      f.vx[i] = math.cos(a) * v;
-      f.vz[i] = math.sin(a) * v;
-      f.vy[i] = e * v;
-      f.drag[i] = 5.0;
-      final hot = _r(0, 1);
-      f.red[i] = 1.0;
-      f.green[i] = 0.30 + hot * 0.45;
-      f.blue[i] = 0.03 + hot * 0.12;
-      fire.commitColor(i);
+      sim.endSize[slot] = _randomBetween(1.1, 1.9) * scale;
+      final outwardSpeed = _randomBetween(3, 8) * scale;
+      sim.vx[slot] = math.cos(heading) * outwardSpeed;
+      sim.vz[slot] = math.sin(heading) * outwardSpeed;
+      sim.vy[slot] = upwardShare * outwardSpeed;
+      sim.drag[slot] = 5.0;
+      // From deep orange (0) to yellow (1).
+      final heat = _randomBetween(0, 1);
+      sim.red[slot] = 1.0;
+      sim.green[slot] = 0.30 + heat * 0.45;
+      sim.blue[slot] = 0.03 + heat * 0.12;
+      fire.commitColor(slot);
     }
     fire.wake();
+  }
 
-    // Smoke: dark puffs that billow out and climb.
-    for (var n = 0; n < 16; n++) {
-      _puff(
+  // Dark puffs that billow out and climb.
+  void _spawnBlastSmoke(vm.Vector3 position, double scale) {
+    for (var puff = 0; puff < 16; puff++) {
+      _spawnPuff(
         position,
-        n % 3 == 0 ? _smokeGray : _smokeDark,
+        puff % 3 == 0 ? _smokeGray : _smokeDark,
         speed: 6.5 * scale,
         size: 1.25 * scale,
-        life: 1.25,
-        up: 0.7,
+        lifetime: 1.25,
+        upwardShare: 0.7,
         lift: 2.6,
         spread: 0.5 * scale,
-        shade: 0.3,
+        shadeVariation: 0.3,
       );
     }
-    for (var n = 0; n < 14; n++) {
-      _debris(chips, position, n.isEven ? _smokeDark : _tnt, speed: 10 * scale, size: 0.22, life: 1.9, up: 1.0);
-    }
-    for (var n = 0; n < 8; n++) {
-      _debris(splinters, position, _woodDark, speed: 9 * scale, size: 0.3, life: 1.9, up: 1.0);
-    }
+  }
 
-    _blastNode.position = position;
-    _blast.range = radius * 5;
-    _blastPeak = 60.0 * scale;
-    _blastTime = 0;
+  void _spawnBlastDebris(vm.Vector3 position, double scale) {
+    for (var piece = 0; piece < 14; piece++) {
+      _spawnDebris(
+        chips,
+        position,
+        piece.isEven ? _smokeDark : _tnt,
+        speed: 10 * scale,
+        size: 0.22,
+        lifetime: 1.9,
+        upwardShare: 1.0,
+      );
+    }
+    for (var piece = 0; piece < 8; piece++) {
+      _spawnDebris(
+        splinters,
+        position,
+        _woodDark,
+        speed: 9 * scale,
+        size: 0.3,
+        lifetime: 1.9,
+        upwardShare: 1.0,
+      );
+    }
+  }
+
+  // Turns the explosion's light on at [position]; [update] fades it out.
+  void _lightBlast(vm.Vector3 position, double radius, double scale) {
+    _blastLightNode.position = position;
+    _blastLight.range = radius * 5;
+    _blastPeakIntensity = 60.0 * scale;
+    _blastAgeSeconds = 0;
   }
 
   /// [rock] just left the sling: it trails smoke dots for a short while.
   void trackRock(Node rock) {
-    var slot = 0;
-    for (var i = 0; i < _rocks.length; i++) {
-      if (_rocks[i] == null) {
-        slot = i;
-        break;
+    final slot = _slotForNewRock();
+    _trackedRocks[slot] = rock;
+    _rockTrackedSeconds[slot] = 0;
+    _rockSecondsToNextPuff[slot] = 0;
+  }
+
+  // The first free slot, or else the slot of the rock tracked the longest.
+  int _slotForNewRock() {
+    var longestTracked = 0;
+    for (var slot = 0; slot < _trackedRocks.length; slot++) {
+      if (_trackedRocks[slot] == null) return slot;
+      if (_rockTrackedSeconds[slot] > _rockTrackedSeconds[longestTracked]) {
+        longestTracked = slot;
       }
-      if (_rockTime[i] > _rockTime[slot]) slot = i;
     }
-    _rocks[slot] = rock;
-    _rockTime[slot] = 0;
-    _rockPuff[slot] = 0;
+    return longestTracked;
   }
 
   /// The level was won: volleys of confetti around [position].
   void celebrate(vm.Vector3 position) {
-    const offsets = [
+    // For each volley: how far to the side of [position] it goes off, in
+    // meters, and how long from now, in seconds.
+    const volleys = [
       (-5.0, 0.0),
       (5.0, 0.15),
       (0.0, 0.3),
@@ -561,89 +866,125 @@ class Effects {
       (-2.5, 0.95),
       (2.5, 1.1),
     ];
-    for (final (dx, delay) in offsets) {
-      for (final burst in _bursts) {
-        if (burst.active) continue;
-        burst
-          ..active = true
-          ..delay = delay
-          ..position.setValues(position.x + dx, math.max(position.y - 1.0, 0.3), position.z + 1.5);
-        break;
-      }
+    for (final (sideways, delaySeconds) in volleys) {
+      final burst = _firstFreeBurst();
+      if (burst == null) continue;
+      burst
+        ..isWaiting = true
+        ..secondsLeft = delaySeconds
+        ..position.setValues(
+          position.x + sideways,
+          math.max(position.y - 1.0, 0.3),
+          position.z + 1.5,
+        );
     }
+  }
+
+  _ScheduledBurst? _firstFreeBurst() {
+    for (final burst in _bursts) {
+      if (!burst.isWaiting) return burst;
+    }
+    return null;
   }
 
   // ---- Per frame -------------------------------------------------------
 
-  final vm.Vector3 _scratch = vm.Vector3.zero();
-
   /// Advances every effect by [dt] seconds of game time.
   void update(double dt) {
     _impactBudget = _impactBudgetPerFrame;
-
-    for (final burst in _bursts) {
-      if (!burst.active) continue;
-      burst.delay -= dt;
-      if (burst.delay <= 0) {
-        burst.active = false;
-        _confettiBurst(burst.position, 52);
-      }
-    }
-
-    for (var i = 0; i < _rocks.length; i++) {
-      final rock = _rocks[i];
-      if (rock == null) continue;
-      _rockTime[i] += dt;
-      if (rock.parent == null || _rockTime[i] > 2.2) {
-        _rocks[i] = null;
-        continue;
-      }
-      _rockPuff[i] -= dt;
-      if (_rockPuff[i] <= 0) {
-        _rockPuff[i] = 0.045;
-        final m = rock.globalTransform.storage;
-        _scratch.setValues(m[12], m[13], m[14]);
-        final s = puffs.sim;
-        final p = s.spawn(
-          x: _scratch.x,
-          y: _scratch.y,
-          z: _scratch.z,
-          lifetime: 0.55,
-          size: 0.2,
-        );
-        s.size1[p] = 0.07;
-        s.red[p] = 1.0;
-        s.green[p] = 1.0;
-        s.blue[p] = 1.0;
-        puffs.commitColor(p);
-        puffs.wake();
-      }
-    }
-
-    if (_blastTime < 0.4) {
-      _blastTime += dt;
-      final u = (1.0 - _blastTime / 0.4).clamp(0.0, 1.0);
-      _blast.intensity = _blastPeak * u * u;
-    } else if (_blast.intensity != 0) {
-      _blast.intensity = 0;
-    }
-
+    _fireDueBursts(dt);
+    _trailTrackedRocks(dt);
+    _fadeBlastLight(dt);
     for (final pool in _pools) {
       pool.update(dt);
     }
   }
 
+  void _fireDueBursts(double dt) {
+    for (final burst in _bursts) {
+      if (!burst.isWaiting) continue;
+      burst.secondsLeft -= dt;
+      if (burst.secondsLeft <= 0) {
+        burst.isWaiting = false;
+        _spawnConfettiBurst(burst.position, _confettiPiecesPerBurst);
+      }
+    }
+  }
+
+  void _trailTrackedRocks(double dt) {
+    for (var slot = 0; slot < _trackedRocks.length; slot++) {
+      final rock = _trackedRocks[slot];
+      if (rock == null) continue;
+      _rockTrackedSeconds[slot] += dt;
+      final wasRemovedFromScene = rock.parent == null;
+      if (wasRemovedFromScene ||
+          _rockTrackedSeconds[slot] > _rockTrailSeconds) {
+        _trackedRocks[slot] = null;
+        continue;
+      }
+      _rockSecondsToNextPuff[slot] -= dt;
+      if (_rockSecondsToNextPuff[slot] <= 0) {
+        _rockSecondsToNextPuff[slot] = _rockPuffIntervalSeconds;
+        _spawnTrailDot(rock);
+      }
+    }
+  }
+
+  // A small white dot of smoke left where [rock] is now; it stays put and
+  // shrinks away.
+  void _spawnTrailDot(Node rock) {
+    // Entries 12 to 14 of a transform's storage are its position.
+    final transform = rock.globalTransform.storage;
+    _rockPosition.setValues(transform[12], transform[13], transform[14]);
+    final sim = puffs.sim;
+    final slot = sim.spawn(
+      x: _rockPosition.x,
+      y: _rockPosition.y,
+      z: _rockPosition.z,
+      lifetime: 0.55,
+      size: 0.2,
+    );
+    sim.endSize[slot] = 0.07;
+    sim.red[slot] = 1.0;
+    sim.green[slot] = 1.0;
+    sim.blue[slot] = 1.0;
+    puffs.commitColor(slot);
+    puffs.wake();
+  }
+
+  void _fadeBlastLight(double dt) {
+    if (_blastAgeSeconds < _blastFadeSeconds) {
+      _blastAgeSeconds += dt;
+      final brightnessLeft = (1.0 - _blastAgeSeconds / _blastFadeSeconds).clamp(
+        0.0,
+        1.0,
+      );
+      _blastLight.intensity =
+          _blastPeakIntensity * brightnessLeft * brightnessLeft;
+    } else if (_blastLight.intensity != 0) {
+      _blastLight.intensity = 0;
+    }
+  }
+
   // ---- Shapes ----------------------------------------------------------
+  //
+  // Each is about 1 across, so a particle's size is its width in meters.
+  // The index lists name three points per triangle (see
+  // [buildFacetedGeometry]).
+
+  // The round blob of puffs, fire and flashes.
+  static Geometry _ballGeometry() =>
+      IcosphereGeometry(radius: 0.5, subdivisions: 2);
 
   // A lumpy little stone: an uneven double pyramid.
   static MeshGeometry _chipGeometry() {
     final points = [
-      vm.Vector3(0.0, 0.52, 0.05),
+      vm.Vector3(0.0, 0.52, 0.05), // top
       vm.Vector3(0.55, 0.02, 0.38),
       vm.Vector3(-0.42, 0.08, 0.48),
       vm.Vector3(-0.5, -0.05, -0.4),
       vm.Vector3(0.45, 0.0, -0.5),
-      vm.Vector3(0.05, -0.45, 0.0),
+      vm.Vector3(0.05, -0.45, 0.0), // bottom
     ];
     return buildFacetedGeometry(points, const [
       0, 2, 1, 0, 3, 2, 0, 4, 3, 0, 1, 4, //
@@ -653,14 +994,14 @@ class Effects {
 
   // A glass shard: a thin, pointed triangular sliver.
   static MeshGeometry _shardGeometry() {
-    const t = 0.05;
+    const halfThickness = 0.05;
     final points = [
-      vm.Vector3(-0.42, -0.3, t),
-      vm.Vector3(0.38, -0.36, t),
-      vm.Vector3(0.1, 0.62, t),
-      vm.Vector3(-0.42, -0.3, -t),
-      vm.Vector3(0.38, -0.36, -t),
-      vm.Vector3(0.1, 0.62, -t),
+      vm.Vector3(-0.42, -0.3, halfThickness),
+      vm.Vector3(0.38, -0.36, halfThickness),
+      vm.Vector3(0.1, 0.62, halfThickness),
+      vm.Vector3(-0.42, -0.3, -halfThickness),
+      vm.Vector3(0.38, -0.36, -halfThickness),
+      vm.Vector3(0.1, 0.62, -halfThickness),
     ];
     return buildFacetedGeometry(points, const [
       0, 1, 2, 5, 4, 3, //
@@ -670,18 +1011,25 @@ class Effects {
 
   // A flat five-pointed star facing +Z.
   static MeshGeometry _starGeometry() {
+    // Five tips with five notches between them, around a center point.
+    const cornerCount = 10;
+    const tipRadius = 0.5;
+    const notchRadius = 0.22;
+    const center = 0;
     final points = <vm.Vector3>[vm.Vector3.zero()];
-    for (var k = 0; k < 10; k++) {
-      final r = k.isEven ? 0.5 : 0.22;
-      final a = math.pi / 2 + k * math.pi / 5;
-      points.add(vm.Vector3(math.cos(a) * r, math.sin(a) * r, 0));
+    for (var corner = 0; corner < cornerCount; corner++) {
+      final radius = corner.isEven ? tipRadius : notchRadius;
+      final angle = math.pi / 2 + corner * math.pi / 5;
+      points.add(
+        vm.Vector3(math.cos(angle) * radius, math.sin(angle) * radius, 0),
+      );
     }
     final faces = <int>[];
-    for (var k = 0; k < 10; k++) {
+    for (var corner = 0; corner < cornerCount; corner++) {
       faces
-        ..add(0)
-        ..add(1 + k)
-        ..add(1 + (k + 1) % 10);
+        ..add(center)
+        ..add(1 + corner)
+        ..add(1 + (corner + 1) % cornerCount);
     }
     return buildFacetedGeometry(points, faces);
   }
@@ -696,34 +1044,55 @@ class Effects {
       vm.Vector3(0.0, 0.3, -0.04),
       vm.Vector3(0.5, 0.3, 0.06),
     ];
-    return buildFacetedGeometry(points, const [0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4]);
+    return buildFacetedGeometry(points, const [
+      0, 1, 4, 0, 4, 3, //
+      1, 2, 5, 1, 5, 4,
+    ]);
   }
 
   // A flat ring lying on the ground, facing up; outer diameter 1.
   static MeshGeometry _ringGeometry() {
     const segments = 40;
+    const outerRadius = 0.5;
+    const innerRadius = 0.41;
+    // Two points per segment: one on the outer edge, one on the inner.
     final points = <vm.Vector3>[];
-    for (var k = 0; k < segments; k++) {
-      final a = k * math.pi * 2 / segments;
+    for (var segment = 0; segment < segments; segment++) {
+      final angle = segment * math.pi * 2 / segments;
       points
-        ..add(vm.Vector3(math.cos(a) * 0.5, 0, math.sin(a) * 0.5))
-        ..add(vm.Vector3(math.cos(a) * 0.41, 0, math.sin(a) * 0.41));
+        ..add(
+          vm.Vector3(
+            math.cos(angle) * outerRadius,
+            0,
+            math.sin(angle) * outerRadius,
+          ),
+        )
+        ..add(
+          vm.Vector3(
+            math.cos(angle) * innerRadius,
+            0,
+            math.sin(angle) * innerRadius,
+          ),
+        );
     }
     final faces = <int>[];
-    for (var k = 0; k < segments; k++) {
-      final o0 = k * 2, i0 = o0 + 1;
-      final o1 = ((k + 1) % segments) * 2, i1 = o1 + 1;
+    for (var segment = 0; segment < segments; segment++) {
+      final outer = segment * 2;
+      final inner = outer + 1;
+      final nextOuter = ((segment + 1) % segments) * 2;
+      final nextInner = nextOuter + 1;
       faces
-        ..addAll([o0, i0, o1])
-        ..addAll([o1, i0, i1]);
+        ..addAll([outer, inner, nextOuter])
+        ..addAll([nextOuter, inner, nextInner]);
     }
     return buildFacetedGeometry(points, faces);
   }
 }
 
-class _Burst {
-  bool active = false;
-  double delay = 0;
+/// A confetti burst waiting for its moment.
+class _ScheduledBurst {
+  bool isWaiting = false;
+  double secondsLeft = 0;
   final vm.Vector3 position = vm.Vector3.zero();
 }
 

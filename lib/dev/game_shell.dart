@@ -18,18 +18,23 @@ class GameShell extends StatefulWidget {
   State<GameShell> createState() => _GameShellState();
 }
 
-class _Pop {
-  _Pop(this.text, this.at);
+/// A line of points shown for a moment where they were scored.
+class _ScorePop {
+  _ScorePop(this.text, this.screenPosition);
   final String text;
-  final Offset at;
+  final Offset screenPosition;
 }
 
 class _GameShellState extends State<GameShell> {
-  StreamSubscription<GameEvent>? _events;
-  final List<_Pop> _pops = [];
-  String _lastEvent = '';
+  static const Duration _popLifetime = Duration(milliseconds: 1400);
+  static const double _popWidth = 160;
 
-  static const TextStyle _style = TextStyle(
+  /// How far above the scored spot the top of a pop's text sits.
+  static const double _popLift = 40;
+
+  static const int _maxStars = 3;
+
+  static const TextStyle _textStyle = TextStyle(
     color: Color(0xFFFFFFFF),
     fontSize: 22,
     fontWeight: FontWeight.w700,
@@ -37,15 +42,19 @@ class _GameShellState extends State<GameShell> {
     shadows: [Shadow(blurRadius: 4, color: Color(0xE6000000))],
   );
 
+  StreamSubscription<GameEvent>? _events;
+  final List<_ScorePop> _pops = [];
+  String _lastEvent = '';
+
   @override
   void initState() {
     super.initState();
     _events = widget.game.events.listen(_onEvent);
-    widget.game.hud.addListener(_onHud);
+    widget.game.hud.addListener(_onHudChanged);
   }
 
   /// A fresh level starts with a clean event line.
-  void _onHud() {
+  void _onHudChanged() {
     if (widget.game.hud.value.phase == GamePhase.intro &&
         _lastEvent.isNotEmpty) {
       setState(() => _lastEvent = '');
@@ -55,17 +64,18 @@ class _GameShellState extends State<GameShell> {
   @override
   void dispose() {
     _events?.cancel();
-    widget.game.hud.removeListener(_onHud);
+    widget.game.hud.removeListener(_onHudChanged);
     super.dispose();
   }
 
   void _onEvent(GameEvent event) {
     if (!mounted) return;
-    final Offset? at;
+    // Null for an event that scored nothing at a place on screen.
+    final Offset? popPosition;
     final String text;
     switch (event) {
       case ShotFired(:final shotNumber, :final power):
-        at = null;
+        popPosition = null;
         text = 'rock $shotNumber fired at ${(power * 100).round()}%';
       case VillagerKnockedOut(
         :final kind,
@@ -73,26 +83,102 @@ class _GameShellState extends State<GameShell> {
         :final remaining,
         :final screenPosition,
       ):
-        at = screenPosition;
+        popPosition = screenPosition;
         text = '+$points ${kind.name} ($remaining left)';
       case BlockDestroyed(
         :final material,
         :final points,
         :final screenPosition,
       ):
-        at = screenPosition;
+        popPosition = screenPosition;
         text = '+$points ${material.name}';
     }
     setState(() => _lastEvent = text);
-    if (at == null) return;
-    final pop = _Pop(text, at);
+    if (popPosition == null) return;
+    final pop = _ScorePop(text, popPosition);
     setState(() => _pops.add(pop));
-    Timer(const Duration(milliseconds: 1400), () {
+    Timer(_popLifetime, () {
       if (mounted) setState(() => _pops.remove(pop));
     });
   }
 
-  Widget _button(String label, VoidCallback onTap) => GestureDetector(
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        widget.game.buildView(),
+        for (final pop in _pops) _buildPop(pop),
+        _buildStatus(),
+        _buildButtons(),
+        _buildHelpLine(),
+      ],
+    );
+  }
+
+  /// The pop's text, centred over the spot where the points were scored.
+  Widget _buildPop(_ScorePop pop) {
+    return Positioned(
+      left: pop.screenPosition.dx - _popWidth / 2,
+      top: pop.screenPosition.dy - _popLift,
+      width: _popWidth,
+      child: IgnorePointer(
+        child: Text(
+          pop.text,
+          textAlign: TextAlign.center,
+          style: _textStyle.copyWith(color: const Color(0xFFFFE066)),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStatus() {
+    return Positioned(
+      left: 20,
+      top: 14,
+      child: IgnorePointer(
+        child: ValueListenableBuilder<HudState>(
+          valueListenable: widget.game.hud,
+          builder: (context, hud, _) =>
+              Text(_describeHud(hud), style: _textStyle),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildButtons() {
+    final game = widget.game;
+    return Positioned(
+      right: 12,
+      top: 14,
+      child: ValueListenableBuilder<HudState>(
+        valueListenable: game.hud,
+        builder: (context, hud, _) {
+          if (hud.phase == GamePhase.loading) {
+            return const SizedBox.shrink();
+          }
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final level in game.levels)
+                _buildButton(
+                  'L${level.index + 1}',
+                  () => game.startLevel(level.index),
+                ),
+              _buildButton('Restart', game.restartLevel),
+              _buildButton(
+                hud.paused ? 'Resume' : 'Pause',
+                () => game.setPaused(!hud.paused),
+              ),
+              _buildButton('Menu', game.showMenu),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildButton(String label, VoidCallback onTap) => GestureDetector(
     onTap: onTap,
     child: Container(
       margin: const EdgeInsets.only(right: 8),
@@ -101,84 +187,26 @@ class _GameShellState extends State<GameShell> {
         color: const Color(0x99000000),
         borderRadius: BorderRadius.circular(6),
       ),
-      child: Text(label, style: _style.copyWith(fontSize: 16)),
+      child: Text(label, style: _textStyle.copyWith(fontSize: 16)),
     ),
   );
 
-  @override
-  Widget build(BuildContext context) {
-    final game = widget.game;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        game.buildView(),
-        for (final pop in _pops)
-          Positioned(
-            left: pop.at.dx - 80,
-            top: pop.at.dy - 40,
-            width: 160,
-            child: IgnorePointer(
-              child: Text(
-                pop.text,
-                textAlign: TextAlign.center,
-                style: _style.copyWith(color: const Color(0xFFFFE066)),
-              ),
-            ),
-          ),
-        Positioned(
-          left: 20,
-          top: 14,
-          child: IgnorePointer(
-            child: ValueListenableBuilder<HudState>(
-              valueListenable: game.hud,
-              builder: (context, hud, _) => Text(_describe(hud), style: _style),
-            ),
-          ),
+  /// How to play, followed by the latest game event.
+  Widget _buildHelpLine() {
+    return Positioned(
+      left: 20,
+      bottom: 14,
+      child: IgnorePointer(
+        child: Text(
+          'press on a target, pull back, let go; WASD or wheel to nudge, '
+          'R restart, Esc pause      $_lastEvent',
+          style: _textStyle.copyWith(fontSize: 15, fontWeight: FontWeight.w500),
         ),
-        Positioned(
-          right: 12,
-          top: 14,
-          child: ValueListenableBuilder<HudState>(
-            valueListenable: game.hud,
-            builder: (context, hud, _) {
-              if (hud.phase == GamePhase.loading) {
-                return const SizedBox.shrink();
-              }
-              return Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (final level in game.levels)
-                    _button(
-                      'L${level.index + 1}',
-                      () => game.startLevel(level.index),
-                    ),
-                  _button('Restart', game.restartLevel),
-                  _button(
-                    hud.paused ? 'Resume' : 'Pause',
-                    () => game.setPaused(!hud.paused),
-                  ),
-                  _button('Menu', game.showMenu),
-                ],
-              );
-            },
-          ),
-        ),
-        Positioned(
-          left: 20,
-          bottom: 14,
-          child: IgnorePointer(
-            child: Text(
-              'press on a target, pull back, let go; WASD or wheel to nudge, '
-              'R restart, Esc pause      $_lastEvent',
-              style: _style.copyWith(fontSize: 15, fontWeight: FontWeight.w500),
-            ),
-          ),
-        ),
-      ],
+      ),
     );
   }
 
-  static String _describe(HudState hud) {
+  static String _describeHud(HudState hud) {
     if (hud.phase == GamePhase.loading) {
       return 'LOADING ${(hud.loadingProgress * 100).round()}%';
     }
@@ -192,9 +220,11 @@ class _GameShellState extends State<GameShell> {
     ];
     final result = hud.result;
     if (result != null) {
+      final starsWon = '*' * result.stars;
+      final starsMissed = '-' * (_maxStars - result.stars);
       lines.add(
-        '${result.cleared ? 'CLEARED' : 'FAILED'}   ${'*' * result.stars}'
-        '${'-' * (3 - result.stars)}   ${result.score} points',
+        '${result.cleared ? 'CLEARED' : 'FAILED'}   $starsWon$starsMissed   '
+        '${result.score} points',
       );
       for (final line in result.breakdown) {
         lines.add('   ${line.label}: ${line.points}');

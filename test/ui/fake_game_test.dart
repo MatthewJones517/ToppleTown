@@ -17,8 +17,12 @@ void main() {
     // Level 2: five rocks, three stars within 2, two within 3, 4 people.
     final ace = game.resultFor(1, shotsUsed: 1, cleared: true, glassBroken: 3);
     expect(ace.stars, 3);
+    // People, glass, the clear, four rocks to spare and the first-rock bonus.
     expect(ace.score, 4 * 500 + 3 * 100 + 1000 + 4 * 2000 + 3000);
-    expect(ace.breakdown.fold<int>(0, (sum, l) => sum + l.points), ace.score);
+    expect(
+      ace.breakdown.fold<int>(0, (sum, line) => sum + line.points),
+      ace.score,
+    );
 
     final scrape = game.resultFor(
       1,
@@ -45,21 +49,22 @@ void main() {
   ) async {
     final game = FakeGameController();
     final progress = MemoryProgressStore();
+    // Each phase the game goes through, once per visit.
     final phases = <GamePhase>[];
     game.hud.addListener(() {
       final phase = game.hud.value.phase;
       if (phases.isEmpty || phases.last != phase) phases.add(phase);
     });
     final events = <GameEvent>[];
-    final sub = game.events.listen(events.add);
-    addTearDown(sub.cancel);
+    final subscription = game.events.listen(events.add);
+    addTearDown(subscription.cancel);
 
     await pumpGame(tester, game, progress: progress);
     game.runDemo();
     expect(find.byKey(UiKeys.loading), findsOneWidget);
-    await run(tester, const Duration(seconds: 3));
+    await letTimePass(tester, const Duration(seconds: 3));
     expect(find.byKey(UiKeys.mainMenu), findsOneWidget);
-    await run(tester, const Duration(seconds: 20));
+    await letTimePass(tester, const Duration(seconds: 20));
 
     expect(phases, [
       GamePhase.loading,
@@ -87,7 +92,7 @@ void main() {
   ) async {
     final game = FakeGameController(simulate: true)..beginLevel(0);
     await pumpGame(tester, game);
-    await run(tester, const Duration(seconds: 1));
+    await letTimePass(tester, const Duration(seconds: 1));
 
     final gesture = await tester.startGesture(const Offset(800, 500));
     for (var i = 0; i < 10; i++) {
@@ -106,7 +111,7 @@ void main() {
     expect(game.state.pull, 0);
 
     // The shot plays out and the next rock is loaded or the level ends.
-    await run(tester, const Duration(seconds: 4));
+    await letTimePass(tester, const Duration(seconds: 4));
     expect(game.state.phase, anyOf(GamePhase.aiming, GamePhase.won));
     expect(game.state.score, greaterThan(0));
   });
@@ -115,13 +120,13 @@ void main() {
     final game = FakeGameController(simulate: true);
     await pumpGame(tester, game);
     game.startLevel(0);
-    await run(tester, const Duration(seconds: 1));
+    await letTimePass(tester, const Duration(seconds: 1));
     expect(game.state.phase, GamePhase.intro);
     game.setPaused(true);
-    await run(tester, const Duration(seconds: 5));
+    await letTimePass(tester, const Duration(seconds: 5));
     expect(game.state.phase, GamePhase.intro);
     game.setPaused(false);
-    await run(tester, const Duration(seconds: 3));
+    await letTimePass(tester, const Duration(seconds: 3));
     expect(game.state.phase, GamePhase.aiming);
   });
 }

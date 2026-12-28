@@ -15,8 +15,11 @@ import 'package:vector_math/vector_math.dart' as vm;
 class TolerantGoldenComparator extends LocalFileComparator {
   TolerantGoldenComparator(super.testFile, {this.tolerance = 0.03});
 
+  /// The share of pixels that may differ: 0.03 is 3%.
   final double tolerance;
 
+  /// Makes this the comparator for the goldens of [testFileName], which
+  /// are looked up next to that file.
   static void install(String testFileName) {
     final current = goldenFileComparator;
     if (current is LocalFileComparator &&
@@ -48,7 +51,7 @@ bool _fontsLoaded = false;
 /// Loads the bundled typefaces so text renders as letters, not test boxes.
 Future<void> loadUiFonts() async {
   if (_fontsLoaded) return;
-  Future<void> load(String family, String path) async {
+  Future<void> loadFont(String family, String path) async {
     final loader = FontLoader(family);
     final bytes = File(path).readAsBytesSync();
     loader.addFont(
@@ -57,11 +60,21 @@ Future<void> loadUiFonts() async {
     await loader.load();
   }
 
-  await load('Titan One', 'assets/fonts/TitanOne-Regular.ttf');
-  await load('Fredoka', 'assets/fonts/Fredoka-Variable.ttf');
+  await loadFont('Titan One', 'assets/fonts/TitanOne-Regular.ttf');
+  await loadFont('Fredoka', 'assets/fonts/Fredoka-Variable.ttf');
   _fontsLoaded = true;
 }
 
+/// The window sizes the interface is checked at: the size it is designed
+/// for, a large one and a narrow one.
+const testedWindowSizes = [Size(1280, 720), Size(2560, 1440), Size(900, 700)];
+
+/// A window size as it appears in test names, such as "1280x720".
+String describeWindowSize(Size size) =>
+    '${size.width.toInt()}x${size.height.toInt()}';
+
+/// Gives the test a window of [size], one physical pixel to each logical
+/// one, and puts the usual window back when the test ends.
 void setWindow(WidgetTester tester, Size size) {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -93,6 +106,7 @@ class RecordingAudio implements GameAudio {
   void dispose() {}
 }
 
+/// Starts the whole interface on the fake [game] in a window of [size].
 Future<void> pumpGame(
   WidgetTester tester,
   FakeGameController game, {
@@ -117,25 +131,26 @@ Future<void> pumpGame(
 /// Lets [time] pass in small steps so animations and timers play out. The
 /// interface has endless idle animations, so pumpAndSettle would never
 /// return.
-Future<void> run(
+Future<void> letTimePass(
   WidgetTester tester, [
   Duration time = const Duration(seconds: 3),
 ]) async {
   const step = Duration(milliseconds: 50);
-  var left = time;
-  while (left > Duration.zero) {
-    await tester.pump(left < step ? left : step);
-    left -= step;
+  var remaining = time;
+  while (remaining > Duration.zero) {
+    await tester.pump(remaining < step ? remaining : step);
+    remaining -= step;
   }
 }
 
-/// A finished game on screen: results visible and fully played out.
-Future<void> showResults(WidgetTester tester) =>
-    run(tester, const Duration(seconds: 7));
+/// Waits long enough after a level has ended for the results to be on
+/// screen and fully played out.
+Future<void> letResultsPlayOut(WidgetTester tester) =>
+    letTimePass(tester, const Duration(seconds: 7));
 
 /// Fails the test on the first layout overflow or other framework error,
 /// with the screen name in the message.
-void expectNoFlutterErrors(WidgetTester tester, String what) {
+void expectNoFlutterErrors(WidgetTester tester, String screenName) {
   final error = tester.takeException();
-  expect(error, isNull, reason: 'Flutter reported an error on $what');
+  expect(error, isNull, reason: 'Flutter reported an error on $screenName');
 }

@@ -41,9 +41,9 @@ void main() {
       );
 
       // Same again: nothing changes and nobody is told.
-      final before = notified;
+      final notifiedBefore = notified;
       expect(store.record('a', score: 9000, stars: 3, cleared: true), isFalse);
-      expect(notified, before);
+      expect(notified, notifiedBefore);
     });
 
     test('a failed attempt changes nothing', () {
@@ -72,21 +72,16 @@ void main() {
     test('the first level is open; each clear opens the next', () {
       final store = MemoryProgressStore();
       const levels = kFakeLevels;
-      expect(
-        [for (var i = 0; i < 4; i++) isLevelUnlocked(levels, store, i)],
-        [true, false, false, false],
-      );
+      List<bool> unlockedByLevel() => [
+        for (var i = 0; i < 4; i++) isLevelUnlocked(levels, store, i),
+      ];
+
+      expect(unlockedByLevel(), [true, false, false, false]);
       store.record(levels[0].id, score: 10, stars: 1, cleared: true);
-      expect(
-        [for (var i = 0; i < 4; i++) isLevelUnlocked(levels, store, i)],
-        [true, true, false, false],
-      );
+      expect(unlockedByLevel(), [true, true, false, false]);
       // Clearing a later level out of order does not open the gap.
       store.record(levels[2].id, score: 10, stars: 1, cleared: true);
-      expect(
-        [for (var i = 0; i < 4; i++) isLevelUnlocked(levels, store, i)],
-        [true, true, false, true],
-      );
+      expect(unlockedByLevel(), [true, true, false, true]);
       expect(isLevelUnlocked(levels, store, 4), isFalse);
     });
   });

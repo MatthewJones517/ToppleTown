@@ -20,11 +20,14 @@ void main() {
   /// Base name to file, from the names as the disk spells them (Windows
   /// would find `Poof.ogg` when asked for `poof.ogg`; the asset bundle
   /// would not).
-  final onDisk = <String, File>{
-    for (final entry in Directory('assets/audio').listSync())
-      if (entry is File && entry.uri.pathSegments.last.endsWith('.ogg'))
-        entry.uri.pathSegments.last.replaceFirst(RegExp(r'\.ogg$'), ''): entry,
-  };
+  final onDisk = <String, File>{};
+  for (final entry in Directory('assets/audio').listSync()) {
+    if (entry is! File) continue;
+    final fileName = entry.uri.pathSegments.last;
+    if (!fileName.endsWith('.ogg')) continue;
+    final baseName = fileName.replaceFirst(RegExp(r'\.ogg$'), '');
+    onDisk[baseName] = entry;
+  }
 
   test('every sound the game can ask for has its file', () {
     expect(

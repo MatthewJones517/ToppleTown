@@ -3,7 +3,9 @@ import 'package:slingshot/game/contract/audio.dart';
 import 'package:slingshot/ui/sounds.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
-class _Loops implements GameAudio {
+/// Writes down each sound and each loop level it is asked for.
+class _CallLogAudio implements GameAudio {
+  /// Such as "play uiClick" and "music 0.35", oldest first.
   final List<String> calls = [];
 
   @override
@@ -31,7 +33,8 @@ class _Loops implements GameAudio {
 void main() {
   group('MuteGate', () {
     test('with a silence switch the loops play on through a mute', () {
-      final inner = _Loops();
+      final inner = _CallLogAudio();
+      // Each value the gate's silence switch was thrown to.
       final silenced = <bool>[];
       final gate = MuteGate(inner, silence: silenced.add);
       gate.setLoop(SfxLoop.music, volume: 0.35);
@@ -60,13 +63,17 @@ void main() {
 
     test('a gate that starts muted silences the player at once', () {
       final silenced = <bool>[];
-      final gate = MuteGate(_Loops(), muted: true, silence: silenced.add);
+      final gate = MuteGate(
+        _CallLogAudio(),
+        muted: true,
+        silence: silenced.add,
+      );
       expect(silenced, [true]);
       gate.dispose();
     });
 
     test('without a silence switch loops are turned down and back up', () {
-      final inner = _Loops();
+      final inner = _CallLogAudio();
       final gate = MuteGate(inner);
       gate.setLoop(SfxLoop.music, volume: 0.35);
       inner.calls.clear();

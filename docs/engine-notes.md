@@ -1,7 +1,7 @@
 # Engine notes: flutter_scene 0.25.1 + Rapier on Windows
 
-Verified facts for agents building the slingshot game. Everything here was run on this machine
-(Windows 11, Flutter 3.50.4, 1920x1080 at 144 Hz, 100% scaling) unless it is marked **unverified** or
+Verified facts about the engine, written down before and while the game was built on it. Everything
+here was run on one machine (Windows 11, Flutter 3.50.4, 1920x1080 at 144 Hz, 100% scaling) unless it is marked **unverified** or
 **from source**. The runnable proof is `lib/dev/` (sandbox + capture harness) and `test/` (headless
 physics). Shell snippets are Git Bash, run from the project root.
 
@@ -14,7 +14,7 @@ physics). Shell snippets are Git Bash, run from the project root.
 
 ```sh
 flutter analyze                         # clean as of these notes
-flutter test                            # 18 tests, about 15-25 s wall including compile
+flutter test                            # the whole suite, about 2.5 minutes
 flutter test test/physics_smoke_test.dart
 
 flutter build windows --debug           # 20-40 s; also --profile, --release
@@ -29,7 +29,7 @@ itself (`windows/runner/main.cpp`), so the exe needs no flag.
 Capture frames and console to files (`captures/` is gitignored):
 
 ```sh
-D=C:/Users/mail/OneDrive/Desktop/slingshot/captures/mine; mkdir -p $D
+D=$PWD/captures/mine; mkdir -p $D
 build/windows/x64/runner/Debug/slingshot.exe --capture-dir=$D --capture-at=0.5,2.0,6.0 \
     --exit-after-capture --log-fps > $D/console.log 2>&1
 ```
@@ -37,7 +37,7 @@ build/windows/x64/runner/Debug/slingshot.exe --capture-dir=$D --capture-at=0.5,2
 This writes `frame_00_0.50s.png` ... (1600x900, the whole app frame: 3D view plus every Flutter
 widget over it), `console.log` (stdout and stderr, native engine lines included) and `app.log`
 (every `print`/`debugPrint` and uncaught error, written by the app itself, so it exists whatever
-the shell does). Then open the PNGs with the image Read tool. PowerShell redirection of the exe is
+the shell does). Then look at the PNGs. PowerShell redirection of the exe is
 **unverified**; `app.log` does not depend on it.
 
 Dev arguments (parsed in `lib/dev/dev_args.dart`, available anywhere as `DevArgs.current`):
@@ -302,7 +302,7 @@ No OneDrive file-lock failure occurred in about a dozen builds. `flutter test` o
 
 ## Where the engine's own docs and sources are
 
-Under `C:/Users/mail/AppData/Local/Pub/Cache/hosted/pub.dev/`:
+Under the pub cache (`%LOCALAPPDATA%/Pub/Cache/hosted/pub.dev/` on Windows):
 
 - `flutter_scene-0.25.1/skills/`: read `flutter_scene-idioms/SKILL.md` and its `references/`
   (`architecture.md`, `traps.md`, `what-exists.md`) before writing scene code;

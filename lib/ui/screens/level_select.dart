@@ -25,6 +25,8 @@ bool isLevelUnlocked(
   return progress.progressFor(levels[index - 1].id).cleared;
 }
 
+/// One card per level in a row that scrolls sideways, under a header with
+/// the Back button and the star tally.
 class LevelSelect extends StatelessWidget {
   const LevelSelect({
     super.key,
@@ -36,8 +38,25 @@ class LevelSelect extends StatelessWidget {
 
   final List<LevelInfo> levels;
   final ProgressStore progress;
+
+  /// Called with the index of the level whose card was pressed.
   final ValueChanged<int> onSelect;
   final VoidCallback onBack;
+
+  /// The cards pop in one after another, this far apart.
+  static const int _cardStaggerMilliseconds = 90;
+
+  /// The delay stops growing after this many steps, so a long list does not
+  /// keep the player waiting.
+  static const int _maxStaggerSteps = 8;
+
+  int get _starsEarned {
+    var earned = 0;
+    for (final level in levels) {
+      earned += progress.progressFor(level.id).bestStars;
+    }
+    return earned;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -47,93 +66,12 @@ class LevelSelect extends StatelessWidget {
       child: ListenableBuilder(
         listenable: progress,
         builder: (context, _) {
-          var earned = 0;
-          for (final level in levels) {
-            earned += progress.progressFor(level.id).bestStars;
-          }
           return Padding(
             padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
             child: Column(
               children: [
-                SizedBox(
-                  height: 76,
-                  child: Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: ChunkyButton(
-                          key: UiKeys.levelsBack,
-                          onPressed: onBack,
-                          glyph: Glyph.arrowLeft,
-                          tone: Tone.sun,
-                          height: 60,
-                          sound: Sfx.uiBack,
-                          semanticLabel: 'Back to title',
-                        ),
-                      ),
-                      PopIn(
-                        from: 0.6,
-                        child: OutlinedText(
-                          'PICK A LEVEL',
-                          style: UiText.display(54, spacing: 1),
-                          color: UiColors.cream,
-                          strokeWidth: 12,
-                          drop: 5,
-                          maxLines: 1,
-                        ),
-                      ),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: StarTally(
-                          earned: earned,
-                          possible: levels.length * 3,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Expanded(
-                  child: Center(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      clipBehavior: Clip.none,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 40,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          for (var i = 0; i < levels.length; i++)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 9,
-                              ),
-                              child: PopIn(
-                                delay: Duration(
-                                  milliseconds: 90 * math.min(i, 8),
-                                ),
-                                from: 0.5,
-                                slide: const Offset(0, 60),
-                                child: LevelCard(
-                                  key: UiKeys.levelCard(i),
-                                  level: levels[i],
-                                  progress: progress.progressFor(levels[i].id),
-                                  unlocked: isLevelUnlocked(
-                                    levels,
-                                    progress,
-                                    i,
-                                  ),
-                                  onPressed: () => onSelect(i),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
+                SizedBox(height: 76, child: _buildHeader()),
+                Expanded(child: Center(child: _buildCardRow())),
               ],
             ),
           );
@@ -141,37 +79,120 @@ class LevelSelect extends StatelessWidget {
       ),
     );
   }
+
+  Widget _buildHeader() {
+    return Stack(
+      alignment: Alignment.center,
+      children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: ChunkyButton(
+            key: UiKeys.levelsBack,
+            onPressed: onBack,
+            glyph: Glyph.arrowLeft,
+            tone: Tone.sun,
+            height: 60,
+            sound: Sfx.uiBack,
+            semanticLabel: 'Back to title',
+          ),
+        ),
+        PopIn(
+          fromScale: 0.6,
+          child: OutlinedText(
+            'PICK A LEVEL',
+            style: UiText.display(54, spacing: 1),
+            color: UiColors.cream,
+            strokeWidth: 12,
+            drop: 5,
+            maxLines: 1,
+          ),
+        ),
+        Align(
+          alignment: Alignment.centerRight,
+          child: StarTally(
+            earned: _starsEarned,
+            possible: levels.length * kMaxStarsPerLevel,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCardRow() {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      clipBehavior: Clip.none,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 40),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var index = 0; index < levels.length; index++)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 9),
+              child: _buildCard(index),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCard(int index) {
+    final level = levels[index];
+    final staggerSteps = math.min(index, _maxStaggerSteps);
+    return PopIn(
+      delay: Duration(milliseconds: _cardStaggerMilliseconds * staggerSteps),
+      fromScale: 0.5,
+      slide: const Offset(0, 60),
+      child: LevelCard(
+        key: UiKeys.levelCard(index),
+        level: level,
+        progress: progress.progressFor(level.id),
+        isUnlocked: isLevelUnlocked(levels, progress, index),
+        onPressed: () => onSelect(index),
+      ),
+    );
+  }
 }
 
+/// A tall card for one level: its number on a badge, its name, and either
+/// the player's best result or a padlock.
 class LevelCard extends StatelessWidget {
   const LevelCard({
     super.key,
     required this.level,
     required this.progress,
-    required this.unlocked,
+    required this.isUnlocked,
     required this.onPressed,
   });
 
   final LevelInfo level;
   final LevelProgress progress;
-  final bool unlocked;
+  final bool isUnlocked;
   final VoidCallback onPressed;
 
   static const double width = 214;
   static const double height = 330;
-  static const double _lip = 9;
+
+  /// Height of the darker edge along the bottom, which the face sinks onto
+  /// when the card is pressed.
+  static const double _lipHeight = 9;
+
+  /// Lettering on a locked card, which is stone grey.
+  static const Color _lockedInk = Color(0xFF5E6770);
 
   @override
   Widget build(BuildContext context) {
-    final number = level.index + 1;
+    final levelNumber = level.index + 1;
     return Pressable(
       // A locked card still squishes, it just goes nowhere.
-      onPressed: unlocked ? onPressed : () {},
-      sound: unlocked ? Sfx.uiClick : Sfx.uiBack,
-      semanticLabel: unlocked
-          ? 'Level $number, ${level.name}'
-          : 'Level $number, locked. Clear level ${number - 1} first.',
+      onPressed: isUnlocked ? onPressed : () {},
+      sound: isUnlocked ? Sfx.uiClick : Sfx.uiBack,
+      semanticLabel: isUnlocked
+          ? 'Level $levelNumber, ${level.name}'
+          : 'Level $levelNumber, locked. Clear level ${levelNumber - 1} first.',
       builder: (context, press) {
+        // Everything on the face moves down with it as it is pressed in.
+        final pressOffset = _lipHeight * press;
         return SizedBox(
           width: width,
           height: height,
@@ -181,31 +202,34 @@ class LevelCard extends StatelessWidget {
               Positioned.fill(
                 child: CustomPaint(
                   painter: ChunkyPainter(
-                    tone: unlocked ? Tone.cream : Tone.stone,
+                    tone: isUnlocked ? Tone.cream : Tone.stone,
                     radius: 28,
-                    lip: _lip,
+                    lipHeight: _lipHeight,
                     press: press,
                   ),
                 ),
               ),
               Positioned.fill(
-                bottom: _lip,
+                bottom: _lipHeight,
                 child: Transform.translate(
-                  offset: Offset(0, _lip * press),
+                  offset: Offset(0, pressOffset),
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(14, 44, 14, 12),
-                    child: unlocked ? _open() : _locked(number),
+                    child: isUnlocked
+                        ? _buildUnlockedFace()
+                        : _buildLockedFace(levelNumber),
                   ),
                 ),
               ),
+              // The badge straddles the top edge of the card.
               Positioned(
-                top: -26 + _lip * press,
+                top: -26 + pressOffset,
                 left: 0,
                 right: 0,
                 child: Center(
                   child: _NumberBadge(
-                    number: number,
-                    tone: unlocked ? Tone.sun : Tone.stone,
+                    number: levelNumber,
+                    tone: isUnlocked ? Tone.sun : Tone.stone,
                   ),
                 ),
               ),
@@ -216,7 +240,7 @@ class LevelCard extends StatelessWidget {
     );
   }
 
-  Widget _name(Color color) {
+  Widget _buildName(Color color) {
     return SizedBox(
       height: 52,
       child: Center(
@@ -231,10 +255,10 @@ class LevelCard extends StatelessWidget {
     );
   }
 
-  Widget _open() {
+  Widget _buildUnlockedFace() {
     return Column(
       children: [
-        _name(UiColors.ink),
+        _buildName(UiColors.ink),
         const SizedBox(height: 4),
         SizedBox(
           height: 36,
@@ -251,81 +275,97 @@ class LevelCard extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.center,
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            for (var i = 0; i < 3; i++)
-              Padding(
-                padding: EdgeInsets.only(bottom: i == 1 ? 8 : 0),
-                child: GlyphIcon(
-                  i < progress.bestStars ? Glyph.star : Glyph.starEmpty,
-                  size: i == 1 ? 58 : 50,
-                ),
-              ),
+            for (var star = 0; star < kMaxStarsPerLevel; star++)
+              _buildStar(star),
           ],
         ),
         const SizedBox(height: 2),
-        if (progress.cleared)
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.baseline,
-            textBaseline: TextBaseline.alphabetic,
-            children: [
-              Text(
-                'BEST ',
-                style: UiText.body(
-                  13,
-                  color: UiColors.inkSoft,
-                  weight: 700,
-                  spacing: 1,
-                ),
-              ),
-              Text(
-                formatPoints(progress.bestScore),
-                style: uiNumberStyle(25, color: UiColors.ink),
-              ),
-            ],
-          )
-        else
-          SizedBox(
-            height: 22,
-            child: Center(
-              child: Text(
-                'Not cleared yet',
-                style: UiText.body(14.5, color: UiColors.inkSoft, weight: 500),
-              ),
-            ),
-          ),
+        _buildBestScore(),
         const Spacer(),
-        DecoratedBox(
-          decoration: BoxDecoration(
-            color: UiColors.creamShade.withValues(alpha: 0.55),
-            borderRadius: BorderRadius.circular(16),
+        _buildAllowances(),
+      ],
+    );
+  }
+
+  /// The middle star is bigger and sits higher, so the three form an arch.
+  Widget _buildStar(int starIndex) {
+    final isMiddle = starIndex == 1;
+    final isEarned = starIndex < progress.bestStars;
+    return Padding(
+      padding: EdgeInsets.only(bottom: isMiddle ? 8 : 0),
+      child: GlyphIcon(
+        isEarned ? Glyph.star : Glyph.starEmpty,
+        size: isMiddle ? 58 : 50,
+      ),
+    );
+  }
+
+  Widget _buildBestScore() {
+    if (!progress.cleared) {
+      return SizedBox(
+        height: 22,
+        child: Center(
+          child: Text(
+            'Not cleared yet',
+            style: UiText.body(14.5, color: UiColors.inkSoft, weight: 500),
           ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                _Allowance(glyph: Glyph.rock, count: level.maxShots),
-                _Allowance(glyph: Glyph.face, count: level.villagerCount),
-              ],
-            ),
+        ),
+      );
+    }
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      crossAxisAlignment: CrossAxisAlignment.baseline,
+      textBaseline: TextBaseline.alphabetic,
+      children: [
+        Text(
+          'BEST ',
+          style: UiText.body(
+            13,
+            color: UiColors.inkSoft,
+            weight: 700,
+            spacing: 1,
           ),
+        ),
+        Text(
+          formatPoints(progress.bestScore),
+          style: uiNumberStyle(25, color: UiColors.ink),
         ),
       ],
     );
   }
 
-  Widget _locked(int number) {
-    const faded = Color(0xFF5E6770);
+  /// What the level gives the player to work with: rocks to throw and
+  /// little people to knock out.
+  Widget _buildAllowances() {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: UiColors.creamShade.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+          children: [
+            _Allowance(glyph: Glyph.rock, count: level.maxShots),
+            _Allowance(glyph: Glyph.face, count: level.villagerCount),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLockedFace(int levelNumber) {
     return Column(
       children: [
-        _name(faded),
+        _buildName(_lockedInk),
         const Spacer(),
         const GlyphIcon(Glyph.lock, size: 96),
         const Spacer(),
         Text(
-          'Clear level ${number - 1}\nto unlock',
+          'Clear level ${levelNumber - 1}\nto unlock',
           textAlign: TextAlign.center,
-          style: UiText.body(16, color: faded, weight: 600),
+          style: UiText.body(16, color: _lockedInk, weight: 600),
         ),
         const SizedBox(height: 10),
       ],
@@ -333,6 +373,7 @@ class LevelCard extends StatelessWidget {
   }
 }
 
+/// A glyph with a count beside it, as in "x5".
 class _Allowance extends StatelessWidget {
   const _Allowance({required this.glyph, required this.count});
 
@@ -352,6 +393,7 @@ class _Allowance extends StatelessWidget {
   }
 }
 
+/// The round badge with the level number on it.
 class _NumberBadge extends StatelessWidget {
   const _NumberBadge({required this.number, required this.tone});
 
@@ -364,7 +406,12 @@ class _NumberBadge extends StatelessWidget {
       width: 64,
       height: 64,
       child: CustomPaint(
-        painter: ChunkyPainter(tone: tone, radius: 32, lip: 6, gloss: true),
+        painter: ChunkyPainter(
+          tone: tone,
+          radius: 32,
+          lipHeight: 6,
+          gloss: true,
+        ),
         child: Padding(
           padding: const EdgeInsets.only(bottom: 6),
           child: Center(

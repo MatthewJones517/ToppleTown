@@ -30,10 +30,8 @@ class ExitRecordingBinding extends AutomatedTestWidgetsFlutterBinding {
   }
 }
 
-/// The window sizes of layout_test.dart.
-const sizes = [Size(1280, 720), Size(2560, 1440), Size(900, 700)];
-
-const message = 'The game could not start.';
+/// The heading the interface puts above the reason for the failure.
+const failureHeading = 'The game could not start.';
 
 const shortError = 'Exception: no physics library';
 
@@ -52,28 +50,28 @@ void main() {
   setUpAll(loadUiFonts);
   setUp(binding.exitRequests.clear);
 
-  for (final size in sizes) {
-    final label = '${size.width.toInt()}x${size.height.toInt()}';
+  for (final size in testedWindowSizes) {
+    final sizeLabel = describeWindowSize(size);
 
-    testWidgets('$label a failed load shows the reason and a Quit button', (
+    testWidgets('$sizeLabel a failed load shows the reason and a Quit button', (
       tester,
     ) async {
       final game = FakeGameController()..setLoading(0.4);
       await pumpGame(tester, game, size: size);
-      await run(tester, const Duration(milliseconds: 500));
+      await letTimePass(tester, const Duration(milliseconds: 500));
       final window = Offset.zero & size;
 
       for (final error in [shortError, longError]) {
         game.failLoading(error);
-        await run(tester, const Duration(milliseconds: 500));
-        expectNoFlutterErrors(tester, 'failed load at $label');
+        await letTimePass(tester, const Duration(milliseconds: 500));
+        expectNoFlutterErrors(tester, 'failed load at $sizeLabel');
 
         expect(game.state.phase, GamePhase.loading);
         expect(find.byKey(UiKeys.loading), findsOneWidget);
         expect(find.byType(ChunkyProgressBar), findsNothing);
         expect(find.text('Polishing rocks...'), findsNothing);
         for (final finder in [
-          find.text(message),
+          find.text(failureHeading),
           find.text(error),
           find.byKey(UiKeys.loadingQuit),
         ]) {
@@ -99,22 +97,22 @@ void main() {
   ) async {
     final game = FakeGameController()..setLoading(0.4);
     await pumpGame(tester, game);
-    await run(tester, const Duration(milliseconds: 500));
+    await letTimePass(tester, const Duration(milliseconds: 500));
     expect(game.state.loadError, isNull);
     expect(find.byType(ChunkyProgressBar), findsOneWidget);
     expect(find.text('Polishing rocks...'), findsOneWidget);
-    expect(find.text(message), findsNothing);
+    expect(find.text(failureHeading), findsNothing);
     expect(find.byKey(UiKeys.loadingQuit), findsNothing);
   });
 
   testWidgets('Quit asks the framework to close the app', (tester) async {
     final game = FakeGameController()..failLoading(shortError);
     await pumpGame(tester, game);
-    await run(tester, const Duration(milliseconds: 500));
+    await letTimePass(tester, const Duration(milliseconds: 500));
     expect(binding.exitRequests, isEmpty);
 
     await tester.tap(find.byKey(UiKeys.loadingQuit));
-    await run(tester, const Duration(milliseconds: 600));
+    await letTimePass(tester, const Duration(milliseconds: 600));
     // Cancelable is the kind that goes to the exit-request listeners, where
     // lib/main.dart shuts the game down.
     expect(binding.exitRequests, [(AppExitType.cancelable, 0)]);
@@ -127,13 +125,13 @@ void main() {
     // throws here just as it does on a PC with no usable graphics device.
     setWindow(tester, const Size(1280, 720));
     await tester.pumpWidget(ToppleTownApp(args: DevArgs.parse(['--silent'])));
-    await run(tester, const Duration(milliseconds: 500));
+    await letTimePass(tester, const Duration(milliseconds: 500));
     expectNoFlutterErrors(tester, 'the start failure window');
-    expect(find.text(message), findsOneWidget);
+    expect(find.text(failureHeading), findsOneWidget);
     expect(find.byType(ChunkyProgressBar), findsNothing);
 
     await tester.tap(find.byKey(UiKeys.loadingQuit));
-    await run(tester, const Duration(milliseconds: 600));
+    await letTimePass(tester, const Duration(milliseconds: 600));
     expect(binding.exitRequests, [(AppExitType.cancelable, 0)]);
   });
 }

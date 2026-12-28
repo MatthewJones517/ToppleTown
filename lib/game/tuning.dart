@@ -114,17 +114,17 @@ abstract final class Tuning {
 
   /// A rock that touches a villager knocks it out when the touch carries at
   /// least this much dv (so a spent rock rolling up to a toe does nothing).
-  static const double rockTouchKoDv = 0.5;
+  static const double rockTouchKnockoutDv = 0.5;
 
   /// Any new contact that delivers this much dv knocks a villager out: a
   /// block landing on it, a wall slamming into it, or the villager's own
   /// landing (3.0 m/s is a free fall of 0.46 m, half a villager).
-  static const double impactKoDv = 3.0;
+  static const double impactKnockoutDv = 3.0;
 
   /// A block coming down on a villager's head or shoulders needs far less:
   /// this is the "structure collapsed on them" rule. For a stone slab it is
   /// a drop of about 6 cm, for a plank about 20 cm.
-  static const double crushKoDv = 0.9;
+  static const double crushKnockoutDv = 0.9;
 
   /// How far above the capsule center a contact must be to count as "on
   /// the head".
@@ -133,20 +133,23 @@ abstract final class Tuning {
   /// The villager's own velocity jumping by this much between two fixed
   /// steps. Catches hits through things already touching, where no new
   /// contact (and so no impulse report) ever arrives.
-  static const double joltKoDv = 3.2;
+  static const double joltKnockoutDv = 3.2;
 
-  /// Ended up this far below where it started and nearly stopped.
-  static const double dropKoHeight = 0.5;
-  static const double dropKoSpeed = 0.6;
-  static const double dropKoTime = 0.25;
+  /// Ended up [dropKnockoutHeight] below where it started and stayed slower
+  /// than [dropKnockoutSpeed] for [dropKnockoutTime].
+  static const double dropKnockoutHeight = 0.5;
+  static const double dropKnockoutSpeed = 0.6;
+  static const double dropKnockoutTime = 0.25;
 
-  /// Lying over (more than 60 degrees from upright) for this long.
-  static const double tippedKoCos = 0.5;
-  static const double tippedKoTime = 0.7;
+  /// Lying over for [tippedKnockoutTime]: more than 60 degrees from
+  /// upright, the angle [tippedKnockoutCos] is the cosine of.
+  static const double tippedKnockoutCos = 0.5;
+  static const double tippedKnockoutTime = 0.7;
 
-  /// Knocked out, still tumbling, about to go poof.
-  static const double koBeat = 0.55;
-  static const double koHopSpeed = 2.4;
+  /// A knocked-out villager hops up at [knockoutHopSpeed] and tumbles for
+  /// [knockoutBeat] seconds before it goes poof.
+  static const double knockoutBeat = 0.55;
+  static const double knockoutHopSpeed = 2.4;
 
   /// Glass breaks when one new contact carries this much impulse, or its
   /// velocity jumps this much in one step.
@@ -156,21 +159,30 @@ abstract final class Tuning {
   /// A rock that smashes glass keeps this share of the speed it had before.
   static const double rockThroughGlassKeep = 0.72;
 
+  /// TNT goes off when one new contact carries this much impulse, or its
+  /// velocity jumps this much in one step.
   static const double tntTriggerImpulse = 1.0;
   static const double tntTriggerJoltDv = 4.5;
+
+  /// The blast pushes everything within [tntRadius] and knocks out every
+  /// villager within [tntKnockoutRadius].
   static const double tntRadius = 3.6;
-  static const double tntKoRadius = 2.6;
+  static const double tntKnockoutRadius = 2.6;
 
   /// Impulse at the center of the blast (so a 1 kg body leaves at this
   /// speed); falls off linearly to nothing at [tntRadius], and lighter
   /// bodies are capped at [tntMaxDv].
   static const double tntImpulse = 5.0;
   static const double tntMaxDv = 8.0;
+
+  /// A crate caught in another crate's blast goes off this much later.
   static const double tntChainFuse = 0.12;
 
   // -------------------------------------------------------- shot lifecycle
 
-  /// Longest a level may take to stand still after loading.
+  /// A freshly loaded level is ready once it has stood still, but not
+  /// before [settleInMinTime], and at [settleInMaxTime] whatever it is
+  /// doing.
   static const double settleInMinTime = 0.4;
   static const double settleInMaxTime = 5.0;
 
@@ -202,8 +214,14 @@ abstract final class Tuning {
   static const double restLinearSpeed = 0.18;
   static const double restAngularSpeed = 0.45;
   static const double settleQuietTime = 0.5;
+
+  /// The wait after a spent rock lasts at least [settleMinTime]. After the
+  /// last rock it ends at [settleMaxTime] even with debris still moving,
+  /// unless that debris is near a villager (see [settleLastMaxTime]).
   static const double settleMinTime = 0.6;
   static const double settleMaxTime = 7.0;
+
+  /// How often the world is checked for rest.
   static const double settleCheckInterval = 0.1;
 
   /// With rocks left, the slingshot is handed back as soon as nothing

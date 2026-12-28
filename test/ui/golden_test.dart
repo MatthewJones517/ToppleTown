@@ -10,9 +10,12 @@ import 'package:slingshot/game/contract/catalog.dart';
 import 'package:slingshot/game/contract/hud.dart';
 import 'package:slingshot/ui/app.dart';
 import 'package:slingshot/ui/dev/fake_game_controller.dart';
+import 'package:slingshot/ui/keys.dart';
 
 import 'support.dart';
 
+/// Compares the whole interface, as it is right now, with the picture
+/// goldens/[name].png.
 Future<void> snap(WidgetTester tester, String name) async {
   await expectLater(
     find.byType(SlingshotApp),
@@ -20,7 +23,9 @@ Future<void> snap(WidgetTester tester, String name) async {
   );
 }
 
-MemoryProgressStore someProgress() => MemoryProgressStore({
+/// A player who has cleared the first two levels, so menus have best
+/// scores, stars and both locked and unlocked levels to show.
+MemoryProgressStore progressWithTwoLevelsCleared() => MemoryProgressStore({
   kFakeLevels[0].id: const LevelProgress(
     bestScore: 11200,
     bestStars: 3,
@@ -42,15 +47,15 @@ void main() {
   testWidgets('loading', (tester) async {
     final game = FakeGameController()..setLoading(0.62);
     await pumpGame(tester, game);
-    await run(tester, const Duration(milliseconds: 600));
+    await letTimePass(tester, const Duration(milliseconds: 600));
     await snap(tester, 'loading');
   });
 
   for (final backdrop in FakeBackdrop.values) {
     testWidgets('main menu over ${backdrop.name}', (tester) async {
       final game = FakeGameController(backdrop: backdrop)..finishLoading();
-      await pumpGame(tester, game, progress: someProgress());
-      await run(tester);
+      await pumpGame(tester, game, progress: progressWithTwoLevelsCleared());
+      await letTimePass(tester);
       await snap(tester, 'main_menu_${backdrop.name}');
     });
   }
@@ -58,10 +63,10 @@ void main() {
   testWidgets('level select', (tester) async {
     final game = FakeGameController(backdrop: FakeBackdrop.busy)
       ..finishLoading();
-    await pumpGame(tester, game, progress: someProgress());
-    await run(tester, const Duration(seconds: 2));
-    await tester.tap(find.byKey(UiKeysForTests.play));
-    await run(tester);
+    await pumpGame(tester, game, progress: progressWithTwoLevelsCleared());
+    await letTimePass(tester, const Duration(seconds: 2));
+    await tester.tap(find.byKey(UiKeys.playButton));
+    await letTimePass(tester);
     await snap(tester, 'level_select');
   });
 
@@ -69,17 +74,17 @@ void main() {
     final game = FakeGameController(backdrop: FakeBackdrop.busy)
       ..beginLevel(1, phase: GamePhase.intro);
     await pumpGame(tester, game);
-    await run(tester, const Duration(milliseconds: 1500));
+    await letTimePass(tester, const Duration(milliseconds: 1500));
     await snap(tester, 'hud_intro');
-    game.update((s) => s.copyWith(phase: GamePhase.aiming));
-    await run(tester, const Duration(milliseconds: 260));
+    game.update((hud) => hud.copyWith(phase: GamePhase.aiming));
+    await letTimePass(tester, const Duration(milliseconds: 260));
     await snap(tester, 'hud_intro_leaving');
   });
 
   testWidgets('hud first level hint', (tester) async {
     final game = FakeGameController()..beginLevel(0);
     await pumpGame(tester, game);
-    await run(tester);
+    await letTimePass(tester);
     await snap(tester, 'hud_hint');
   });
 
@@ -88,12 +93,12 @@ void main() {
   ) async {
     final game = FakeGameController(backdrop: FakeBackdrop.busy)..beginLevel(2);
     await pumpGame(tester, game);
-    await run(tester, const Duration(seconds: 2));
+    await letTimePass(tester, const Duration(seconds: 2));
     game.update(
-      (s) => s.copyWith(shotsUsed: 2, villagersRemaining: 3, score: 1200),
+      (hud) => hud.copyWith(shotsUsed: 2, villagersRemaining: 3, score: 1200),
     );
-    await run(tester, const Duration(seconds: 1));
-    game.update((s) => s.copyWith(pull: 0.72));
+    await letTimePass(tester, const Duration(seconds: 1));
+    game.update((hud) => hud.copyWith(pull: 0.72));
     game.send(
       const VillagerKnockedOut(
         kind: VillagerKind.farmer,
@@ -109,12 +114,12 @@ void main() {
         screenPosition: Offset(980, 500),
       ),
     );
-    game.update((s) => s.copyWith(villagersRemaining: 2, score: 1800));
-    await run(tester, const Duration(milliseconds: 150));
+    game.update((hud) => hud.copyWith(villagersRemaining: 2, score: 1800));
+    await letTimePass(tester, const Duration(milliseconds: 150));
     await snap(tester, 'hud_busy_popup_early');
-    await run(tester, const Duration(milliseconds: 450));
+    await letTimePass(tester, const Duration(milliseconds: 450));
     await snap(tester, 'hud_busy');
-    await run(tester, const Duration(milliseconds: 600));
+    await letTimePass(tester, const Duration(milliseconds: 600));
     await snap(tester, 'hud_busy_popup_late');
   });
 
@@ -122,20 +127,20 @@ void main() {
     final game = FakeGameController()..beginLevel(1, phase: GamePhase.settling);
     await pumpGame(tester, game);
     game.update(
-      (s) => s.copyWith(shotsUsed: 4, villagersRemaining: 1, score: 1700),
+      (hud) => hud.copyWith(shotsUsed: 4, villagersRemaining: 1, score: 1700),
     );
-    await run(tester, const Duration(seconds: 2));
-    game.update((s) => s.copyWith(phase: GamePhase.aiming));
-    await run(tester, const Duration(milliseconds: 1000));
+    await letTimePass(tester, const Duration(seconds: 2));
+    game.update((hud) => hud.copyWith(phase: GamePhase.aiming));
+    await letTimePass(tester, const Duration(milliseconds: 1000));
     await snap(tester, 'hud_last_rock');
   });
 
   testWidgets('pause', (tester) async {
     final game = FakeGameController(backdrop: FakeBackdrop.busy)..beginLevel(1);
     await pumpGame(tester, game);
-    await run(tester, const Duration(seconds: 2));
+    await letTimePass(tester, const Duration(seconds: 2));
     game.setPaused(true);
-    await run(tester, const Duration(seconds: 2));
+    await letTimePass(tester, const Duration(seconds: 2));
     await snap(tester, 'pause');
   });
 
@@ -144,67 +149,72 @@ void main() {
   ) async {
     final game = FakeGameController(backdrop: FakeBackdrop.busy)..beginLevel(1);
     await pumpGame(tester, game);
-    await run(tester, const Duration(seconds: 1));
+    await letTimePass(tester, const Duration(seconds: 1));
     game.finishLevel(1, shotsUsed: 2);
     // One second of looking at the wreckage, then the panel.
-    await run(tester, const Duration(milliseconds: 1000));
-    await run(tester, const Duration(milliseconds: 700));
+    await letTimePass(tester, const Duration(milliseconds: 1000));
+    await letTimePass(tester, const Duration(milliseconds: 700));
     await snap(tester, 'results_anim_1_first_star');
-    await run(tester, const Duration(milliseconds: 500));
+    await letTimePass(tester, const Duration(milliseconds: 500));
     await snap(tester, 'results_anim_2_second_star');
-    await run(tester, const Duration(milliseconds: 1600));
+    await letTimePass(tester, const Duration(milliseconds: 1600));
     await snap(tester, 'results_anim_3_counting');
-    await showResults(tester);
+    await letResultsPlayOut(tester);
     await snap(tester, 'results_win_3_stars');
   });
 
   testWidgets('results: two stars and a new best', (tester) async {
     final game = FakeGameController()..beginLevel(1);
-    await pumpGame(tester, game, progress: someProgress());
-    await run(tester, const Duration(seconds: 1));
+    await pumpGame(tester, game, progress: progressWithTwoLevelsCleared());
+    await letTimePass(tester, const Duration(seconds: 1));
     game.finishLevel(1, shotsUsed: 3);
-    await showResults(tester);
+    await letResultsPlayOut(tester);
     await snap(tester, 'results_win_2_stars_new_best');
   });
 
   testWidgets('results: one star', (tester) async {
     final game = FakeGameController(backdrop: FakeBackdrop.busy)..beginLevel(0);
     await pumpGame(tester, game);
-    await run(tester, const Duration(seconds: 1));
+    await letTimePass(tester, const Duration(seconds: 1));
     game.finishLevel(0, shotsUsed: 4, glassBroken: 0);
-    await showResults(tester);
+    await letResultsPlayOut(tester);
     await snap(tester, 'results_win_1_star');
   });
 
   testWidgets('results: last level, hole in one', (tester) async {
     final game = FakeGameController()..beginLevel(3);
-    await pumpGame(tester, game, progress: someProgress());
-    await run(tester, const Duration(seconds: 1));
+    await pumpGame(tester, game, progress: progressWithTwoLevelsCleared());
+    await letTimePass(tester, const Duration(seconds: 1));
     game.finishLevel(3, shotsUsed: 1, glassBroken: 5);
-    await showResults(tester);
+    await letResultsPlayOut(tester);
     await snap(tester, 'results_finale');
   });
 
   testWidgets('results: lost', (tester) async {
     final game = FakeGameController(backdrop: FakeBackdrop.busy)..beginLevel(2);
     await pumpGame(tester, game);
-    await run(tester, const Duration(seconds: 1));
+    await letTimePass(tester, const Duration(seconds: 1));
     game.finishLevel(2, shotsUsed: 5, cleared: false, villagersDown: 2);
-    await showResults(tester);
+    await letResultsPlayOut(tester);
     await snap(tester, 'results_lost');
   });
 
   group('narrow 900x700 window', () {
-    const narrow = Size(900, 700);
+    const narrowWindow = Size(900, 700);
 
     testWidgets('menu, level select', (tester) async {
       final game = FakeGameController(backdrop: FakeBackdrop.busy)
         ..finishLoading();
-      await pumpGame(tester, game, progress: someProgress(), size: narrow);
-      await run(tester);
+      await pumpGame(
+        tester,
+        game,
+        progress: progressWithTwoLevelsCleared(),
+        size: narrowWindow,
+      );
+      await letTimePass(tester);
       await snap(tester, 'narrow_main_menu');
-      await tester.tap(find.byKey(UiKeysForTests.play));
-      await run(tester);
+      await tester.tap(find.byKey(UiKeys.playButton));
+      await letTimePass(tester);
       await snap(tester, 'narrow_level_select');
     });
 
@@ -226,35 +236,36 @@ void main() {
           ),
         ],
       )..beginLevel(0, phase: GamePhase.intro);
-      await pumpGame(tester, game, size: narrow);
-      await run(tester, const Duration(milliseconds: 1500));
+      await pumpGame(tester, game, size: narrowWindow);
+      await letTimePass(tester, const Duration(milliseconds: 1500));
       await snap(tester, 'narrow_hud_intro');
-      game.update((s) => s.copyWith(phase: GamePhase.aiming));
-      await run(tester, const Duration(seconds: 2));
+      game.update((hud) => hud.copyWith(phase: GamePhase.aiming));
+      await letTimePass(tester, const Duration(seconds: 2));
       game.update(
-        (s) => s.copyWith(
+        (hud) => hud.copyWith(
           shotsUsed: 4,
           score: 123456,
           pull: 1,
           villagersRemaining: 10,
         ),
       );
-      await run(tester, const Duration(seconds: 1));
+      await letTimePass(tester, const Duration(seconds: 1));
       await snap(tester, 'narrow_hud');
     });
 
     testWidgets('results', (tester) async {
       final game = FakeGameController(backdrop: FakeBackdrop.busy)
         ..beginLevel(3);
-      await pumpGame(tester, game, progress: someProgress(), size: narrow);
-      await run(tester, const Duration(seconds: 1));
+      await pumpGame(
+        tester,
+        game,
+        progress: progressWithTwoLevelsCleared(),
+        size: narrowWindow,
+      );
+      await letTimePass(tester, const Duration(seconds: 1));
       game.finishLevel(3, shotsUsed: 1, glassBroken: 5);
-      await showResults(tester);
+      await letResultsPlayOut(tester);
       await snap(tester, 'narrow_results_finale');
     });
   });
-}
-
-abstract final class UiKeysForTests {
-  static const Key play = ValueKey('ui.menu.play');
 }

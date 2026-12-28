@@ -26,6 +26,9 @@ export 'sounds.dart' show MuteGate;
 export 'theme.dart' show kGameTitle;
 export 'window_mode.dart';
 
+/// How long the finished scene stays in view before results cover it.
+const Duration _defaultResultsDelay = Duration(milliseconds: 1000);
+
 /// Root widget. Shows the game's 3D view full-screen and layers menus, the
 /// HUD and results over it according to the game's phase.
 class SlingshotApp extends StatelessWidget {
@@ -36,7 +39,7 @@ class SlingshotApp extends StatelessWidget {
     this.progress,
     this.onMutedChanged,
     this.windowMode = const NoWindowMode(),
-    this.resultsDelay = const Duration(milliseconds: 1000),
+    this.resultsDelay = _defaultResultsDelay,
   });
 
   final GameController controller;
@@ -90,7 +93,7 @@ class GameShell extends StatefulWidget {
     this.progress,
     this.onMutedChanged,
     this.windowMode = const NoWindowMode(),
-    this.resultsDelay = const Duration(milliseconds: 1000),
+    this.resultsDelay = _defaultResultsDelay,
   });
 
   final GameController controller;
@@ -104,51 +107,67 @@ class GameShell extends StatefulWidget {
   State<GameShell> createState() => _GameShellState();
 }
 
-bool _isPlay(GamePhase p) =>
-    p == GamePhase.intro ||
-    p == GamePhase.aiming ||
-    p == GamePhase.flying ||
-    p == GamePhase.settling;
+/// A level is under way, whether or not it is paused.
+bool _isPlaying(GamePhase phase) =>
+    phase == GamePhase.intro ||
+    phase == GamePhase.aiming ||
+    phase == GamePhase.flying ||
+    phase == GamePhase.settling;
 
-bool _isOver(GamePhase p) => p == GamePhase.won || p == GamePhase.lost;
+/// The level has been decided, one way or the other.
+bool _isLevelOver(GamePhase phase) =>
+    phase == GamePhase.won || phase == GamePhase.lost;
+
+bool _hasLevelAt(List<LevelInfo> levels, int index) =>
+    index >= 0 && index < levels.length;
 
 class _GameShellState extends State<GameShell> with SafeSetState {
-  late Widget _view;
+  static const Duration _hudFadeDuration = Duration(milliseconds: 250);
+  static const Duration _pauseFadeDuration = Duration(milliseconds: 180);
+  static const Duration _screenFadeDuration = Duration(milliseconds: 280);
+
+  late Widget _gameView;
   late ProgressStore _progress;
-  ProgressStore? _ownProgress;
+
+  /// The store made here when the widget was given none. Only this one is
+  /// ours to dispose.
+  MemoryProgressStore? _ownedProgress;
   late ValueNotifier<bool> _muted;
-  ValueNotifier<bool>? _ownMuted;
+
+  /// The mute switch made here when the audio is not a [MuteGate]. Only
+  /// this one is ours to dispose.
+  ValueNotifier<bool>? _ownedMuted;
   late UiSounds _sounds;
 
   late GamePhase _phase;
-  bool _paused = false;
+  bool _isPaused = false;
 
   /// In the menu phase: false is the title, true is level select.
-  bool _pickingLevel = false;
+  bool _isPickingLevel = false;
 
   Timer? _resultsTimer;
-  bool _resultsVisible = false;
+  bool _areResultsVisible = false;
   LevelResult? _result;
-  bool _newBest = false;
+  bool _isNewBest = false;
 
   GameController get _game => widget.controller;
 
   @override
   void initState() {
     super.initState();
-    _view = _game.buildView();
+    _gameView = _game.buildView();
     _attachProgress();
     _attachAudio();
-    final s = _game.hud.value;
-    _phase = s.phase;
-    _paused = s.paused;
-    _game.hud.addListener(_onHud);
-    HardwareKeyboard.instance.addHandler(_onKey);
-    if (_isOver(_phase)) _enterOver(s);
+    final hudState = _game.hud.value;
+    _phase = hudState.phase;
+    _isPaused = hudState.paused;
+    _game.hud.addListener(_onHudChanged);
+    HardwareKeyboard.instance.addHandler(_handleKeyEvent);
+    if (_isLevelOver(_phase)) _onLevelOver(hudState);
     if (_progress.fullscreen) {
       // After the first frame, so the window exists and is on its monitor.
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _followSavedWindow();
+        if (mounted) _applySavedFullscreen();
       });
     }
   }
@@ -157,10 +176,10 @@ class _GameShellState extends State<GameShell> with SafeSetState {
   void didUpdateWidget(GameShell oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
-      oldWidget.controller.hud.removeListener(_onHud);
-      _view = _game.buildView();
-      _game.hud.addListener(_onHud);
-      _onHud();
+      oldWidget.controller.hud.removeListener(_onHudChanged);
+      _gameView = _game.buildView();
+      _game.hud.addListener(_onHudChanged);
+      _onHudChanged();
     }
     if (oldWidget.progress != widget.progress) {
       _detachProgress();
@@ -174,8 +193,8 @@ class _GameShellState extends State<GameShell> with SafeSetState {
 
   @override
   void dispose() {
-    HardwareKeyboard.instance.removeHandler(_onKey);
-    _game.hud.removeListener(_onHud);
+    HardwareKeyboard.instance.removeHandler(_handleKeyEvent);
+    _game.hud.removeListener(_onHudChanged);
     _resultsTimer?.cancel();
     _detachProgress();
     _detachAudio();
@@ -186,74 +205,75 @@ class _GameShellState extends State<GameShell> with SafeSetState {
   // Progress and sound.
 
   void _attachProgress() {
-    _progress = widget.progress ?? (_ownProgress = MemoryProgressStore());
-    _progress.addListener(_onProgress);
+    _progress = widget.progress ?? (_ownedProgress = MemoryProgressStore());
+    _progress.addListener(_onProgressChanged);
   }
 
   void _detachProgress() {
-    _progress.removeListener(_onProgress);
-    (_ownProgress as MemoryProgressStore?)?.dispose();
-    _ownProgress = null;
+    _progress.removeListener(_onProgressChanged);
+    _ownedProgress?.dispose();
+    _ownedProgress = null;
   }
 
   void _attachAudio() {
     final audio = widget.audio;
     _muted = audio is MuteGate
         ? audio.muted
-        : (_ownMuted = ValueNotifier(false));
+        : (_ownedMuted = ValueNotifier(false));
     _sounds = UiSounds(audio, _muted);
-    if (_progress.muted && !_muted.value) {
+    if (_isSavedMuteNotYetApplied) {
       // After the frame, so the callback is free to rebuild its owner.
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _progress.muted && !_muted.value) _applyMuted(true);
+        if (mounted && _isSavedMuteNotYetApplied) _setMuted(true);
       });
     }
   }
 
   void _detachAudio() {
-    _ownMuted?.dispose();
-    _ownMuted = null;
+    _ownedMuted?.dispose();
+    _ownedMuted = null;
   }
+
+  bool get _isSavedMuteNotYetApplied => _progress.muted && !_muted.value;
 
   /// A saved "muted" may arrive after start-up, when a persistent store
   /// finishes loading.
-  void _onProgress() {
-    if (_progress.muted != _muted.value) _applyMuted(_progress.muted);
-    _followSavedWindow();
+  void _onProgressChanged() {
+    if (_progress.muted != _muted.value) _setMuted(_progress.muted);
+    _applySavedFullscreen();
   }
 
   /// Every change of the window goes through [_setFullscreen], which saves
   /// it, so the two only differ when a saved choice has just been loaded.
-  void _followSavedWindow() {
+  void _applySavedFullscreen() {
     final window = widget.windowMode;
-    if (window.supported && _progress.fullscreen != window.fullscreen.value) {
+    if (window.isSupported && _progress.fullscreen != window.fullscreen.value) {
       window.setFullscreen(_progress.fullscreen);
     }
   }
 
-  void _setFullscreen(bool value) {
+  void _setFullscreen(bool isFullscreen) {
     final window = widget.windowMode;
-    if (!window.supported) return;
-    window.setFullscreen(value);
-    _progress.fullscreen = value;
+    if (!window.isSupported) return;
+    window.setFullscreen(isFullscreen);
+    _progress.fullscreen = isFullscreen;
   }
 
   void _toggleFullscreen() =>
       _setFullscreen(!widget.windowMode.fullscreen.value);
 
-  void _applyMuted(bool value) {
-    _muted.value = value;
-    if (_progress.muted != value) _progress.muted = value;
-    widget.onMutedChanged?.call(value);
+  void _setMuted(bool isMuted) {
+    _muted.value = isMuted;
+    if (_progress.muted != isMuted) _progress.muted = isMuted;
+    widget.onMutedChanged?.call(isMuted);
   }
 
   /// Null where the window cannot be switched: no button is shown.
   ValueListenable<bool>? get _fullscreenForButtons =>
-      widget.windowMode.supported ? widget.windowMode.fullscreen : null;
+      widget.windowMode.isSupported ? widget.windowMode.fullscreen : null;
 
   void _toggleMute() {
-    final next = !_muted.value;
-    _applyMuted(next);
+    _setMuted(!_muted.value);
     // Heard only when switching sound back on.
     _sounds.click();
   }
@@ -261,55 +281,67 @@ class _GameShellState extends State<GameShell> with SafeSetState {
   // -------------------------------------------------------------------
   // Following the game.
 
-  void _onHud() {
-    final s = _game.hud.value;
-    final phaseChanged = s.phase != _phase;
-    final pauseChanged = s.paused != _paused;
-    final newResult =
-        _isOver(s.phase) && s.result != null && !identical(s.result, _result);
-    if (!phaseChanged && !pauseChanged && !newResult) return;
+  void _onHudChanged() {
+    final hudState = _game.hud.value;
+    final hasPhaseChanged = hudState.phase != _phase;
+    final hasPauseChanged = hudState.paused != _isPaused;
+    final hasNewResult =
+        _isLevelOver(hudState.phase) &&
+        hudState.result != null &&
+        !identical(hudState.result, _result);
+    if (!hasPhaseChanged && !hasPauseChanged && !hasNewResult) return;
     safeSetState(() {
-      final old = _phase;
-      _phase = s.phase;
-      _paused = s.paused;
-      if (phaseChanged || newResult) {
-        if (_isOver(s.phase)) {
-          _enterOver(s);
+      final previousPhase = _phase;
+      _phase = hudState.phase;
+      _isPaused = hudState.paused;
+      if (hasPhaseChanged || hasNewResult) {
+        if (_isLevelOver(hudState.phase)) {
+          _onLevelOver(hudState);
         } else {
-          _resultsTimer?.cancel();
-          _resultsTimer = null;
-          _resultsVisible = false;
-          _result = null;
+          _forgetResult();
         }
       }
-      if (phaseChanged && s.phase == GamePhase.menu) {
+      if (hasPhaseChanged && hudState.phase == GamePhase.menu) {
         // Back from a level: land on level select. Fresh from loading:
         // the title.
-        _pickingLevel = _isPlay(old) || _isOver(old);
+        _isPickingLevel =
+            _isPlaying(previousPhase) || _isLevelOver(previousPhase);
       }
     });
   }
 
-  void _enterOver(HudState s) {
-    final result = s.result;
+  void _onLevelOver(HudState hudState) {
+    final result = hudState.result;
     if (result != null && !identical(result, _result)) {
       _result = result;
-      _newBest = _record(result);
+      _isNewBest = _recordResult(result);
     }
-    if (_resultsVisible || _resultsTimer != null) return;
+    _scheduleResultsScreen();
+  }
+
+  /// Leaves the finished scene in view for [GameShell.resultsDelay], then
+  /// lets the results cover it.
+  void _scheduleResultsScreen() {
+    final isShownOrScheduled = _areResultsVisible || _resultsTimer != null;
+    if (isShownOrScheduled) return;
     _resultsTimer = Timer(widget.resultsDelay, () {
       _resultsTimer = null;
-      if (!mounted || !_isOver(_phase)) return;
-      setState(() => _resultsVisible = true);
+      if (!mounted || !_isLevelOver(_phase)) return;
+      setState(() => _areResultsVisible = true);
     });
+  }
+
+  void _forgetResult() {
+    _resultsTimer?.cancel();
+    _resultsTimer = null;
+    _areResultsVisible = false;
+    _result = null;
   }
 
   /// Saves the attempt and says whether it beat an earlier best.
-  bool _record(LevelResult result) {
+  bool _recordResult(LevelResult result) {
     final levels = _game.levels;
-    if (result.levelIndex < 0 || result.levelIndex >= levels.length) {
-      return false;
-    }
+    if (!_hasLevelAt(levels, result.levelIndex)) return false;
     return _progress.record(
       levels[result.levelIndex].id,
       score: result.score,
@@ -318,24 +350,35 @@ class _GameShellState extends State<GameShell> with SafeSetState {
     );
   }
 
-  bool _onKey(KeyEvent event) {
+  /// Returns true when the key was used, so nothing else acts on it.
+  bool _handleKeyEvent(KeyEvent event) {
     if (event is! KeyDownEvent) return false;
     final key = event.logicalKey;
-    // F11 or Alt+Enter, as in most games on a desktop.
-    if (widget.windowMode.supported &&
-        (key == LogicalKeyboardKey.f11 ||
-            (key == LogicalKeyboardKey.enter &&
-                HardwareKeyboard.instance.isAltPressed))) {
+    if (widget.windowMode.isSupported && _isFullscreenShortcut(key)) {
       _toggleFullscreen();
       return true;
     }
-    if (key != LogicalKeyboardKey.escape) return false;
-    if (_isPlay(_phase) && _phase != GamePhase.intro) {
-      _game.setPaused(!_paused);
+    if (key == LogicalKeyboardKey.escape) return _handleEscape();
+    return false;
+  }
+
+  /// F11 or Alt+Enter, as in most games on a desktop.
+  bool _isFullscreenShortcut(LogicalKeyboardKey key) {
+    return key == LogicalKeyboardKey.f11 ||
+        (key == LogicalKeyboardKey.enter &&
+            HardwareKeyboard.instance.isAltPressed);
+  }
+
+  /// Escape pauses or resumes a level, and steps back from level select to
+  /// the title. Returns true when it did either.
+  bool _handleEscape() {
+    final canPause = _isPlaying(_phase) && _phase != GamePhase.intro;
+    if (canPause) {
+      _game.setPaused(!_isPaused);
       return true;
     }
-    if (_phase == GamePhase.menu && _pickingLevel) {
-      setState(() => _pickingLevel = false);
+    if (_phase == GamePhase.menu && _isPickingLevel) {
+      setState(() => _isPickingLevel = false);
       return true;
     }
     return false;
@@ -344,88 +387,48 @@ class _GameShellState extends State<GameShell> with SafeSetState {
   // -------------------------------------------------------------------
   // Commands.
 
-  void _start(int index) {
+  void _startLevel(int levelIndex) {
     final levels = _game.levels;
-    if (index < 0 || index >= levels.length) return;
-    if (!isLevelUnlocked(levels, _progress, index)) return;
-    _game.startLevel(index);
+    if (!_hasLevelAt(levels, levelIndex)) return;
+    if (!isLevelUnlocked(levels, _progress, levelIndex)) return;
+    _game.startLevel(levelIndex);
   }
 
-  void _resume() => _game.setPaused(false);
+  void _resumeLevel() => _game.setPaused(false);
 
-  void _restart() {
-    if (_paused) _game.setPaused(false);
+  void _restartLevel() {
+    if (_isPaused) _game.setPaused(false);
     _game.restartLevel();
   }
 
-  void _menu() {
-    if (_paused) _game.setPaused(false);
+  void _returnToMenu() {
+    if (_isPaused) _game.setPaused(false);
     _game.showMenu();
   }
 
   // -------------------------------------------------------------------
   // Building.
 
-  (int, int) _starTotals() {
+  /// Stars across all levels: the player's best so far, and the most there
+  /// are to win.
+  ({int earned, int possible}) _countStars() {
     var earned = 0;
     for (final level in _game.levels) {
       earned += _progress.progressFor(level.id).bestStars;
     }
-    return (earned, _game.levels.length * 3);
+    return (earned: earned, possible: _game.levels.length * kMaxStarsPerLevel);
   }
 
-  Widget _modal() {
+  /// The screen that covers the window in the current phase, or nothing
+  /// while a level is being played.
+  Widget _buildScreenForPhase() {
     switch (_phase) {
       case GamePhase.loading:
         return LoadingScreen(hud: _game.hud);
       case GamePhase.menu:
-        if (_pickingLevel) {
-          return LevelSelect(
-            levels: _game.levels,
-            progress: _progress,
-            onSelect: _start,
-            onBack: () => setState(() => _pickingLevel = false),
-          );
-        }
-        return ListenableBuilder(
-          key: const ValueKey('menu'),
-          listenable: _progress,
-          builder: (context, _) {
-            final (earned, possible) = _starTotals();
-            return MainMenu(
-              onPlay: () => setState(() => _pickingLevel = true),
-              muted: _muted,
-              onToggleMute: _toggleMute,
-              fullscreen: _fullscreenForButtons,
-              onToggleFullscreen: _toggleFullscreen,
-              starsEarned: earned,
-              starsPossible: possible,
-            );
-          },
-        );
+        return _isPickingLevel ? _buildLevelSelect() : _buildMainMenu();
       case GamePhase.won || GamePhase.lost:
-        final result = _result;
-        if (!_resultsVisible || result == null) return const SizedBox.shrink();
-        final levels = _game.levels;
-        final hasNext = result.cleared && result.levelIndex + 1 < levels.length;
-        final (earned, possible) = _starTotals();
-        final s = _game.hud.value;
-        return ResultsScreen(
-          // A fresh result (retry, then win again) restarts the show.
-          key: ObjectKey(result),
-          result: result,
-          levelName: result.levelIndex >= 0 && result.levelIndex < levels.length
-              ? levels[result.levelIndex].name
-              : s.levelName,
-          newBest: _newBest,
-          isLastLevel:
-              levels.isNotEmpty && result.levelIndex == levels.length - 1,
-          starsEarned: earned,
-          starsPossible: possible,
-          onNext: hasNext ? () => _start(result.levelIndex + 1) : null,
-          onRetry: _restart,
-          onMenu: _menu,
-        );
+        return _buildResults();
       case GamePhase.intro ||
           GamePhase.aiming ||
           GamePhase.flying ||
@@ -434,85 +437,151 @@ class _GameShellState extends State<GameShell> with SafeSetState {
     }
   }
 
+  Widget _buildLevelSelect() {
+    return LevelSelect(
+      levels: _game.levels,
+      progress: _progress,
+      onSelect: _startLevel,
+      onBack: () => setState(() => _isPickingLevel = false),
+    );
+  }
+
+  Widget _buildMainMenu() {
+    return ListenableBuilder(
+      key: const ValueKey('menu'),
+      listenable: _progress,
+      builder: (context, _) {
+        final stars = _countStars();
+        return MainMenu(
+          onPlay: () => setState(() => _isPickingLevel = true),
+          muted: _muted,
+          onToggleMute: _toggleMute,
+          fullscreen: _fullscreenForButtons,
+          onToggleFullscreen: _toggleFullscreen,
+          starsEarned: stars.earned,
+          starsPossible: stars.possible,
+        );
+      },
+    );
+  }
+
+  Widget _buildResults() {
+    final result = _result;
+    if (!_areResultsVisible || result == null) return const SizedBox.shrink();
+    final levels = _game.levels;
+    final hasNextLevel =
+        result.cleared && result.levelIndex + 1 < levels.length;
+    final stars = _countStars();
+    final hudState = _game.hud.value;
+    return ResultsScreen(
+      // A fresh result (retry, then win again) restarts the show.
+      key: ObjectKey(result),
+      result: result,
+      levelName: _hasLevelAt(levels, result.levelIndex)
+          ? levels[result.levelIndex].name
+          : hudState.levelName,
+      isNewBest: _isNewBest,
+      isLastLevel: levels.isNotEmpty && result.levelIndex == levels.length - 1,
+      starsEarned: stars.earned,
+      starsPossible: stars.possible,
+      onNext: hasNextLevel ? () => _startLevel(result.levelIndex + 1) : null,
+      onRetry: _restartLevel,
+      onMenu: _returnToMenu,
+    );
+  }
+
+  /// The HUD stays in the tree behind the results, faded out and inert.
+  Widget _buildHud() {
+    final isHudVisible = !_areResultsVisible;
+    return IgnorePointer(
+      ignoring: !isHudVisible,
+      child: AnimatedOpacity(
+        opacity: isHudVisible ? 1 : 0,
+        duration: _hudFadeDuration,
+        child: GameHud(
+          controller: _game,
+          areButtonsEnabled: _isPlaying(_phase) && !_isPaused,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPauseOverlay() {
+    final isPauseShown = _isPaused && _isPlaying(_phase);
+    if (!isPauseShown) return const SizedBox.shrink();
+    return PauseOverlay(
+      levelName: _game.hud.value.levelName,
+      onResume: _resumeLevel,
+      onRestart: _restartLevel,
+      onMenu: _returnToMenu,
+      muted: _muted,
+      onToggleMute: _toggleMute,
+      fullscreen: _fullscreenForButtons,
+      onToggleFullscreen: _toggleFullscreen,
+    );
+  }
+
   /// Stacks a screen with the ones fading out beneath it. A screen on its
   /// way out takes no pointer events: it must not swallow the first drag
   /// after Resume, nor accept a second tap on a button just pressed.
-  static Widget _layoutSwitcher(Widget? current, List<Widget> previous) {
+  static Widget _stackWithOutgoingScreensInert(
+    Widget? currentChild,
+    List<Widget> previousChildren,
+  ) {
     return Stack(
       fit: StackFit.expand,
       children: [
-        for (final old in previous)
-          IgnorePointer(key: ValueKey(old.key), child: old),
-        if (current != null)
+        for (final outgoing in previousChildren)
+          IgnorePointer(key: ValueKey(outgoing.key), child: outgoing),
+        if (currentChild != null)
           IgnorePointer(
-            key: ValueKey(current.key),
+            key: ValueKey(currentChild.key),
             ignoring: false,
-            child: current,
+            child: currentChild,
           ),
+      ],
+    );
+  }
+
+  /// Everything above the 3D view, bottom to top: the HUD, the floating
+  /// score popups, the pause panel, then the screen for the phase.
+  Widget _buildInterfaceLayers() {
+    final isInLevel = _isPlaying(_phase) || _isLevelOver(_phase);
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (isInLevel) _buildHud(),
+        if (isInLevel)
+          ScorePopups(key: const ValueKey('popups'), events: _game.events),
+        AnimatedSwitcher(
+          duration: _pauseFadeDuration,
+          layoutBuilder: _stackWithOutgoingScreensInert,
+          child: _buildPauseOverlay(),
+        ),
+        AnimatedSwitcher(
+          duration: _screenFadeDuration,
+          switchInCurve: Curves.easeOut,
+          switchOutCurve: Curves.easeIn,
+          layoutBuilder: _stackWithOutgoingScreensInert,
+          child: _buildScreenForPhase(),
+        ),
       ],
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final inLevel = _isPlay(_phase) || _isOver(_phase);
-    final showPause = _paused && _isPlay(_phase);
-    final hudVisible = inLevel && !_resultsVisible;
     return Stack(
       fit: StackFit.expand,
       children: [
-        Positioned.fill(child: RepaintBoundary(child: _view)),
+        Positioned.fill(child: RepaintBoundary(child: _gameView)),
         Positioned.fill(
           child: ScaledUi(
             child: UiSoundScope(
               sounds: _sounds,
               child: DefaultTextStyle(
                 style: UiText.body(18, color: UiColors.ink),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    if (inLevel)
-                      IgnorePointer(
-                        ignoring: !hudVisible,
-                        child: AnimatedOpacity(
-                          opacity: hudVisible ? 1 : 0,
-                          duration: const Duration(milliseconds: 250),
-                          child: GameHud(
-                            controller: _game,
-                            buttonsEnabled: _isPlay(_phase) && !_paused,
-                          ),
-                        ),
-                      ),
-                    if (inLevel)
-                      ScorePopups(
-                        key: const ValueKey('popups'),
-                        events: _game.events,
-                      ),
-                    AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 180),
-                      layoutBuilder: _layoutSwitcher,
-                      child: showPause
-                          ? PauseOverlay(
-                              levelName: _game.hud.value.levelName,
-                              onResume: _resume,
-                              onRestart: _restart,
-                              onMenu: _menu,
-                              muted: _muted,
-                              onToggleMute: _toggleMute,
-                              fullscreen: _fullscreenForButtons,
-                              onToggleFullscreen: _toggleFullscreen,
-                            )
-                          : const SizedBox.shrink(),
-                    ),
-                    AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 280),
-                      switchInCurve: Curves.easeOut,
-                      switchOutCurve: Curves.easeIn,
-                      layoutBuilder: _layoutSwitcher,
-                      child: _modal(),
-                    ),
-                  ],
-                ),
+                child: _buildInterfaceLayers(),
               ),
             ),
           ),

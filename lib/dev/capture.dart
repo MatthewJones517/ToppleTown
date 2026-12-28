@@ -23,19 +23,9 @@ void runWithDevHarness(DevArgs args, void Function() body) {
   runZonedGuarded(
     () {
       WidgetsFlutterBinding.ensureInitialized();
-      final previousOnError = FlutterError.onError;
-      FlutterError.onError = (details) {
-        log?.writeln('[flutter-error] ${details.exceptionAsString()}');
-        log?.writeln(details.stack?.toString() ?? '');
-        previousOnError?.call(details);
-      };
+      _mirrorFlutterErrorsTo(log);
       if (args.logFps) _FpsLogger().start();
-      if (args.frameStats) {
-        FrameStats.start(
-          args.captureDir ??
-              (args.logFile == null ? null : File(args.logFile!).parent.path),
-        );
-      }
+      if (args.frameStats) FrameStats.start(_frameStatsOutputDir(args));
       body();
     },
     (error, stack) {
@@ -45,9 +35,7 @@ void runWithDevHarness(DevArgs args, void Function() body) {
     zoneSpecification: ZoneSpecification(
       print: (self, parent, zone, line) {
         // Scenario steps and game events tag the frame they happened on.
-        if (FrameStats.enabled &&
-            !line.startsWith('[fps]') &&
-            !line.startsWith('[frames]')) {
+        if (FrameStats.enabled && !_isTimingReportLine(line)) {
           FrameStats.mark(line);
         }
         log?.writeln(line);
@@ -56,6 +44,32 @@ void runWithDevHarness(DevArgs args, void Function() body) {
     ),
   );
 }
+
+/// Writes the errors Flutter catches itself (in build, layout, paint) to
+/// [log] as well, then hands them on to the handler that was there before.
+void _mirrorFlutterErrorsTo(_LogFile? log) {
+  final previousOnError = FlutterError.onError;
+  FlutterError.onError = (details) {
+    log?.writeln('[flutter-error] ${details.exceptionAsString()}');
+    log?.writeln(details.stack?.toString() ?? '');
+    previousOnError?.call(details);
+  };
+}
+
+/// Where frames.csv goes: with the captures, or else next to the log file.
+/// Null when neither was asked for; the summary is then only printed.
+String? _frameStatsOutputDir(DevArgs args) {
+  final captureDir = args.captureDir;
+  if (captureDir != null) return captureDir;
+  final logFile = args.logFile;
+  if (logFile == null) return null;
+  return File(logFile).parent.path;
+}
+
+/// True for the lines the frame timing tools print themselves, which say
+/// nothing about what happened on a frame.
+bool _isTimingReportLine(String line) =>
+    line.startsWith('[fps]') || line.startsWith('[frames]');
 
 /// Wraps the whole app and writes PNGs of the complete frame (the 3D view and
 /// every Flutter widget drawn over it) at the times given by --capture-at.
@@ -78,8 +92,7 @@ class CaptureHarness extends StatefulWidget {
   /// Captures the current frame to CAPTURE_DIR/NAME.png right now. Returns the
   /// written file, or null when no --capture-dir was given. For scripted
   /// scenarios that know better than a timer when something is worth a look.
-  static Future<File?> captureNow(String name) async =>
-      _active?._capture(name);
+  static Future<File?> captureNow(String name) async => _active?._capture(name);
 
   @override
   State<CaptureHarness> createState() => _CaptureHarnessState();
@@ -88,8 +101,8 @@ class CaptureHarness extends StatefulWidget {
 class _CaptureHarnessState extends State<CaptureHarness> {
   final GlobalKey _boundaryKey = GlobalKey();
   final List<Timer> _timers = [];
-  bool _started = false;
-  int _remaining = 0;
+  bool _hasClockStarted = false;
+  int _timedCapturesRemaining = 0;
 
   @override
   void initState() {
@@ -107,33 +120,42 @@ class _CaptureHarnessState extends State<CaptureHarness> {
   }
 
   void _markSceneReady() {
-    if (_started || !widget.args.wantsCapture) return;
-    _started = true;
+    if (_hasClockStarted || !widget.args.wantsTimedCaptures) return;
+    _hasClockStarted = true;
     final times = widget.args.captureAt;
-    _remaining = times.length;
+    _timedCapturesRemaining = times.length;
     debugPrint('[capture] scene ready, capturing at $times s');
     for (var i = 0; i < times.length; i++) {
       final seconds = times[i];
-      final name =
-          'frame_${i.toString().padLeft(2, '0')}_${seconds.toStringAsFixed(2)}s';
-      _timers.add(
-        Timer(Duration(microseconds: (seconds * 1e6).round()), () async {
-          await _capture(name);
-          _remaining--;
-          if (_remaining == 0 && widget.args.exitAfterCapture) {
-            debugPrint('[capture] done, exiting');
-            await FrameStats.finish();
-            await stdout.flush();
-            exit(0);
-          }
-        }),
-      );
+      final name = _timedCaptureName(i, seconds);
+      final delay = Duration(microseconds: (seconds * 1e6).round());
+      _timers.add(Timer(delay, () => _captureTimedFrame(name)));
+    }
+  }
+
+  /// The file name (without .png) of a --capture-at frame: its place in the
+  /// list, then its time, as in frame_00_1.50s.
+  static String _timedCaptureName(int index, double seconds) {
+    final paddedIndex = index.toString().padLeft(2, '0');
+    return 'frame_${paddedIndex}_${seconds.toStringAsFixed(2)}s';
+  }
+
+  /// Writes one --capture-at frame and, with --exit-after-capture, quits
+  /// the app when it was the last of them.
+  Future<void> _captureTimedFrame(String name) async {
+    await _capture(name);
+    _timedCapturesRemaining--;
+    if (_timedCapturesRemaining == 0 && widget.args.exitAfterCapture) {
+      debugPrint('[capture] done, exiting');
+      await FrameStats.finish();
+      await stdout.flush();
+      exit(0);
     }
   }
 
   Future<File?> _capture(String name) async {
-    final dir = widget.args.captureDir;
-    if (dir == null) return null;
+    final captureDir = widget.args.captureDir;
+    if (captureDir == null) return null;
     final pixelRatio = View.of(context).devicePixelRatio;
     try {
       // Let the frame in progress finish so the boundary's layer is current.
@@ -146,17 +168,17 @@ class _CaptureHarnessState extends State<CaptureHarness> {
         return null;
       }
       final image = await boundary.toImage(pixelRatio: pixelRatio);
-      final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+      final pngBytes = await image.toByteData(format: ui.ImageByteFormat.png);
       final width = image.width;
       final height = image.height;
       image.dispose();
-      if (bytes == null) {
+      if (pngBytes == null) {
         debugPrint('[capture] FAILED $name: PNG encode returned null');
         return null;
       }
-      final file = File('$dir/$name.png');
+      final file = File('$captureDir/$name.png');
       file.parent.createSync(recursive: true);
-      file.writeAsBytesSync(bytes.buffer.asUint8List(), flush: true);
+      file.writeAsBytesSync(pngBytes.buffer.asUint8List(), flush: true);
       debugPrint('[capture] wrote ${file.path} (${width}x$height)');
       return file;
     } catch (error, stack) {
@@ -174,9 +196,9 @@ class _CaptureHarnessState extends State<CaptureHarness> {
 /// Appends lines to a file synchronously, so the log survives exit() and
 /// crashes. Null when no path was requested or the file cannot be opened.
 class _LogFile {
-  _LogFile._(this._sink);
+  _LogFile._(this._file);
 
-  final RandomAccessFile _sink;
+  final RandomAccessFile _file;
 
   static _LogFile? open(String? path) {
     if (path == null || path.isEmpty) return null;
@@ -192,8 +214,8 @@ class _LogFile {
 
   void writeln(String line) {
     try {
-      _sink.writeStringSync('$line\n');
-      _sink.flushSync();
+      _file.writeStringSync('$line\n');
+      _file.flushSync();
     } catch (_) {
       // Logging must never take the app down.
     }
@@ -203,39 +225,46 @@ class _LogFile {
 /// Prints one line per second with the frame rate and the average build
 /// (UI thread) and raster times, from Flutter's own FrameTiming reports.
 class _FpsLogger {
-  final List<FrameTiming> _window = [];
-  final Stopwatch _clock = Stopwatch();
+  static const int _reportIntervalMicros = 1000000;
+
+  final List<FrameTiming> _timingsSinceReport = [];
+  final Stopwatch _sinceReport = Stopwatch();
 
   void start() {
-    _clock.start();
+    _sinceReport.start();
     SchedulerBinding.instance.addTimingsCallback(_onTimings);
   }
 
   void _onTimings(List<FrameTiming> timings) {
-    _window.addAll(timings);
-    final elapsed = _clock.elapsedMicroseconds;
-    if (elapsed < 1000000 || _window.isEmpty) return;
-    var build = 0;
-    var raster = 0;
-    var worst = 0;
-    for (final timing in _window) {
-      build += timing.buildDuration.inMicroseconds;
-      raster += timing.rasterDuration.inMicroseconds;
-      final total = timing.totalSpan.inMicroseconds;
-      if (total > worst) worst = total;
+    _timingsSinceReport.addAll(timings);
+    final elapsedMicros = _sinceReport.elapsedMicroseconds;
+    if (elapsedMicros < _reportIntervalMicros || _timingsSinceReport.isEmpty) {
+      return;
     }
-    final count = _window.length;
-    final fps = count * 1e6 / elapsed;
+    var buildMicros = 0;
+    var rasterMicros = 0;
+    var worstFrameMicros = 0;
+    for (final timing in _timingsSinceReport) {
+      buildMicros += timing.buildDuration.inMicroseconds;
+      rasterMicros += timing.rasterDuration.inMicroseconds;
+      final frameMicros = timing.totalSpan.inMicroseconds;
+      if (frameMicros > worstFrameMicros) worstFrameMicros = frameMicros;
+    }
+    final frameCount = _timingsSinceReport.length;
+    final fps = frameCount * 1e6 / elapsedMicros;
     debugPrint(
-      '[fps] ${fps.toStringAsFixed(1)} fps over $count frames, '
-      'build ${(build / count / 1000).toStringAsFixed(2)} ms, '
-      'raster ${(raster / count / 1000).toStringAsFixed(2)} ms, '
-      'worst frame ${(worst / 1000).toStringAsFixed(1)} ms'
+      '[fps] ${fps.toStringAsFixed(1)} fps over $frameCount frames, '
+      'build ${_averageMs(buildMicros, frameCount)} ms, '
+      'raster ${_averageMs(rasterMicros, frameCount)} ms, '
+      'worst frame ${(worstFrameMicros / 1000).toStringAsFixed(1)} ms'
       '${kDebugMode ? ' (debug build)' : ''}',
     );
-    _window.clear();
-    _clock
+    _timingsSinceReport.clear();
+    _sinceReport
       ..reset()
       ..start();
   }
+
+  static String _averageMs(int totalMicros, int frameCount) =>
+      (totalMicros / frameCount / 1000).toStringAsFixed(2);
 }

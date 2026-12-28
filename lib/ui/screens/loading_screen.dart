@@ -21,7 +21,8 @@ class LoadingScreen extends StatelessWidget {
 
   final ValueListenable<HudState> hud;
 
-  static String _message(double progress) {
+  /// Something to read while waiting; [progress] is 0 to 1.
+  static String _statusMessageFor(double progress) {
     if (progress < 0.34) return 'Stacking blocks...';
     if (progress < 0.67) return 'Polishing rocks...';
     if (progress < 0.99) return 'Waking the townsfolk...';
@@ -32,6 +33,8 @@ class LoadingScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return GestureDetector(
       key: UiKeys.loading,
+      // Takes every tap that misses a button, so none reaches the 3D view
+      // behind this screen.
       behavior: HitTestBehavior.opaque,
       onTap: () {},
       child: CustomPaint(
@@ -45,31 +48,34 @@ class LoadingScreen extends StatelessWidget {
               const SizedBox(height: 28),
               HudSelector<(double, String?)>(
                 hud: hud,
-                select: (s) => (s.loadingProgress.clamp(0.0, 1.0), s.loadError),
-                builder: (context, state) {
-                  final (progress, error) = state;
-                  if (error != null) return _LoadFailed(error);
-                  return Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ChunkyProgressBar(value: progress),
-                      const SizedBox(height: 14),
-                      Text(
-                        _message(progress),
-                        style: UiText.body(
-                          22,
-                          color: UiColors.ink,
-                          weight: 600,
-                        ),
-                      ),
-                    ],
-                  );
+                select: (hudState) => (
+                  hudState.loadingProgress.clamp(0.0, 1.0),
+                  hudState.loadError,
+                ),
+                builder: (context, selected) {
+                  final (progress, loadError) = selected;
+                  if (loadError != null) return _LoadFailed(loadError);
+                  return _buildProgress(progress);
                 },
               ),
             ],
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildProgress(double progress) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ChunkyProgressBar(value: progress),
+        const SizedBox(height: 14),
+        Text(
+          _statusMessageFor(progress),
+          style: UiText.body(22, color: UiColors.ink, weight: 600),
+        ),
+      ],
     );
   }
 }
@@ -139,67 +145,98 @@ class _LoadFailed extends StatelessWidget {
 class _SkyPainter extends CustomPainter {
   const _SkyPainter();
 
+  static const Color _skyTop = Color(0xFF45B6F7);
+  static const Color _skyMiddle = Color(0xFFA8E2FB);
+  static const Color _skyHorizon = Color(0xFFE4F7FF);
+
+  static const int _rayCount = 14;
+
   @override
   void paint(Canvas canvas, Size size) {
-    final rect = Offset.zero & size;
+    _paintSky(canvas, size);
+    _paintSunRays(canvas, size);
+    _paintHills(canvas, size);
+  }
+
+  void _paintSky(Canvas canvas, Size size) {
+    final wholeCanvas = Offset.zero & size;
     canvas.drawRect(
-      rect,
+      wholeCanvas,
       Paint()
         ..shader = const LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [Color(0xFF45B6F7), Color(0xFFA8E2FB), Color(0xFFE4F7FF)],
-        ).createShader(rect),
+          colors: [_skyTop, _skyMiddle, _skyHorizon],
+        ).createShader(wholeCanvas),
     );
+  }
+
+  /// A fan of pale wedges spreading from the middle of the sky, each as
+  /// wide as the gap to the next.
+  void _paintSunRays(Canvas canvas, Size size) {
     final center = Offset(size.width / 2, size.height * 0.40);
     final reach = size.longestSide;
-    final ray = Paint()..color = UiColors.white.withValues(alpha: 0.16);
-    const rays = 14;
-    for (var i = 0; i < rays; i++) {
-      final a = i * 2 * math.pi / rays;
-      const half = math.pi / rays / 2;
+    final rayPaint = Paint()..color = UiColors.white.withValues(alpha: 0.16);
+    const halfRayAngle = math.pi / _rayCount / 2;
+    for (var i = 0; i < _rayCount; i++) {
+      final rayAngle = i * 2 * math.pi / _rayCount;
       canvas.drawPath(
         Path()
           ..moveTo(center.dx, center.dy)
           ..lineTo(
-            center.dx + math.cos(a - half) * reach,
-            center.dy + math.sin(a - half) * reach,
+            center.dx + math.cos(rayAngle - halfRayAngle) * reach,
+            center.dy + math.sin(rayAngle - halfRayAngle) * reach,
           )
           ..lineTo(
-            center.dx + math.cos(a + half) * reach,
-            center.dy + math.sin(a + half) * reach,
+            center.dx + math.cos(rayAngle + halfRayAngle) * reach,
+            center.dy + math.sin(rayAngle + halfRayAngle) * reach,
           )
           ..close(),
-        ray,
+        rayPaint,
       );
     }
-    Path hill(double top, double sway) => Path()
-      ..moveTo(0, size.height)
-      ..lineTo(0, size.height * top)
-      ..quadraticBezierTo(
-        size.width * sway,
-        size.height * (top - 0.16),
-        size.width,
-        size.height * (top + 0.04),
-      )
-      ..lineTo(size.width, size.height)
-      ..close();
+  }
+
+  void _paintHills(Canvas canvas, Size size) {
     final outline = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 5
       ..color = UiColors.ink;
-    final back = hill(0.87, 0.72);
-    canvas.drawPath(back, Paint()..color = UiColors.grassShade);
-    canvas.drawPath(back, outline);
-    final front = hill(0.93, 0.28);
-    canvas.drawPath(front, Paint()..color = UiColors.grass);
-    canvas.drawPath(front, outline);
+    final backHill = _hillPath(size, leftEdgeTop: 0.87, crestAcross: 0.72);
+    canvas.drawPath(backHill, Paint()..color = UiColors.grassShade);
+    canvas.drawPath(backHill, outline);
+    final frontHill = _hillPath(size, leftEdgeTop: 0.93, crestAcross: 0.28);
+    canvas.drawPath(frontHill, Paint()..color = UiColors.grass);
+    canvas.drawPath(frontHill, outline);
+  }
+
+  /// A hill that fills the canvas below one curve. Both numbers are
+  /// fractions of the canvas: [leftEdgeTop] is how far down the hill meets
+  /// the left edge, [crestAcross] how far across the curve bulges upward.
+  Path _hillPath(
+    Size size, {
+    required double leftEdgeTop,
+    required double crestAcross,
+  }) {
+    return Path()
+      ..moveTo(0, size.height)
+      ..lineTo(0, size.height * leftEdgeTop)
+      ..quadraticBezierTo(
+        size.width * crestAcross,
+        size.height * (leftEdgeTop - 0.16),
+        size.width,
+        size.height * (leftEdgeTop + 0.04),
+      )
+      ..lineTo(size.width, size.height)
+      ..close();
   }
 
   @override
   bool shouldRepaint(_SkyPainter oldDelegate) => false;
 }
 
+/// A pill-shaped bar that fills from the left, with the percentage written
+/// on it. [value] is 0 to 1.
 class ChunkyProgressBar extends StatelessWidget {
   const ChunkyProgressBar({
     super.key,
@@ -214,19 +251,20 @@ class ChunkyProgressBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // The bar glides to each new value instead of jumping.
     return TweenAnimationBuilder<double>(
       tween: Tween(end: value.clamp(0.0, 1.0)),
       duration: const Duration(milliseconds: 220),
       curve: Curves.easeOut,
-      builder: (context, shown, _) {
+      builder: (context, shownValue, _) {
         return SizedBox(
           width: width,
           height: height,
           child: CustomPaint(
-            painter: _BarPainter(shown),
+            painter: _BarPainter(shownValue),
             child: Center(
               child: Text(
-                '${(shown * 100).round()}%',
+                '${(shownValue * 100).round()}%',
                 style: uiNumberStyle(height * 0.50, color: UiColors.white)
                     .copyWith(
                       shadows: const [
@@ -249,56 +287,69 @@ class ChunkyProgressBar extends StatelessWidget {
 class _BarPainter extends CustomPainter {
   const _BarPainter(this.value);
 
+  /// How full the bar is, 0 to 1.
   final double value;
+
+  static const double _outlineWidth = 5;
+  static const Color _trackColor = Color(0xFF5B3B22);
+  static const Color _fillHighlight = Color(0xFFFFE566);
 
   @override
   void paint(Canvas canvas, Size size) {
-    final r = Radius.circular(size.height / 2);
-    final outer = RRect.fromRectAndRadius(Offset.zero & size, r);
-    canvas.drawRRect(
-      outer.shift(const Offset(0, 6)),
-      Paint()
-        ..color = UiColors.ink.withValues(alpha: 0.30)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
-    );
+    final pillRadius = Radius.circular(size.height / 2);
+    final outer = RRect.fromRectAndRadius(Offset.zero & size, pillRadius);
+    final softShadow = Paint()
+      ..color = UiColors.ink.withValues(alpha: 0.30)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6);
+    canvas.drawRRect(outer.shift(const Offset(0, 6)), softShadow);
     canvas.drawRRect(outer, Paint()..color = UiColors.ink);
-    final track = outer.deflate(5);
-    canvas.drawRRect(track, Paint()..color = const Color(0xFF5B3B22));
-    if (value > 0) {
-      final fillWidth = math.max(track.height, track.width * value);
-      final fill = RRect.fromRectAndRadius(
-        Rect.fromLTWH(track.left, track.top, fillWidth, track.height),
-        Radius.circular(track.height / 2),
+    final track = outer.deflate(_outlineWidth);
+    canvas.drawRRect(track, Paint()..color = _trackColor);
+    if (value > 0) _paintFill(canvas, track);
+  }
+
+  void _paintFill(Canvas canvas, RRect track) {
+    // Never narrower than it is tall, so both ends stay round.
+    final fillWidth = math.max(track.height, track.width * value);
+    final fill = RRect.fromRectAndRadius(
+      Rect.fromLTWH(track.left, track.top, fillWidth, track.height),
+      Radius.circular(track.height / 2),
+    );
+    canvas.save();
+    canvas.clipRRect(fill);
+    canvas.drawRRect(
+      fill,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [_fillHighlight, UiColors.sun, UiColors.sunShade],
+        ).createShader(fill.outerRect),
+    );
+    _paintCandyStripes(canvas, track, fill);
+    canvas.restore();
+  }
+
+  /// Pale slanted bands along the fill. The caller clips them to it.
+  void _paintCandyStripes(Canvas canvas, RRect track, RRect fill) {
+    final stripePaint = Paint()..color = UiColors.white.withValues(alpha: 0.22);
+    final spacing = track.height * 0.9;
+    final stripeWidth = spacing * 0.45;
+    // How far right the top of a stripe is from its bottom.
+    final lean = track.height * 0.6;
+    for (var x = track.left - track.height; x < fill.right; x += spacing) {
+      canvas.drawPath(
+        Path()
+          ..moveTo(x, track.bottom)
+          ..lineTo(x + stripeWidth, track.bottom)
+          ..lineTo(x + stripeWidth + lean, track.top)
+          ..lineTo(x + lean, track.top)
+          ..close(),
+        stripePaint,
       );
-      canvas.save();
-      canvas.clipRRect(fill);
-      canvas.drawRRect(
-        fill,
-        Paint()
-          ..shader = const LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [Color(0xFFFFE566), UiColors.sun, UiColors.sunShade],
-          ).createShader(fill.outerRect),
-      );
-      // Candy stripes.
-      final stripe = Paint()..color = UiColors.white.withValues(alpha: 0.22);
-      final step = track.height * 0.9;
-      for (var x = track.left - track.height; x < fill.right; x += step) {
-        canvas.drawPath(
-          Path()
-            ..moveTo(x, track.bottom)
-            ..lineTo(x + step * 0.45, track.bottom)
-            ..lineTo(x + step * 0.45 + track.height * 0.6, track.top)
-            ..lineTo(x + track.height * 0.6, track.top)
-            ..close(),
-          stripe,
-        );
-      }
-      canvas.restore();
     }
   }
 
   @override
-  bool shouldRepaint(_BarPainter old) => old.value != value;
+  bool shouldRepaint(_BarPainter oldDelegate) => oldDelegate.value != value;
 }

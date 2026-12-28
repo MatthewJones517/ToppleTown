@@ -4,6 +4,13 @@ import 'package:slingshot/audio/audio_backend.dart';
 import 'package:slingshot/audio/soloud_game_audio.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
+/// One fade a [FakeVoice] was asked for: where to, and over how long.
+typedef RecordedFade = ({double target, Duration duration});
+
+/// The base name of an asset: `assets/audio/poof.ogg` gives `poof`.
+String baseNameOfAsset(String assetKey) =>
+    assetKey.split('/').last.replaceAll('.ogg', '');
+
 /// A voice that records what was done to it.
 class FakeVoice implements BackendVoice {
   FakeVoice({
@@ -26,8 +33,8 @@ class FakeVoice implements BackendVoice {
 
   bool playing = true;
   Duration? fadedOutOver;
-  final List<(double, Duration)> volumeFades = [];
-  final List<(double, Duration)> pitchFades = [];
+  final List<RecordedFade> volumeFades = [];
+  final List<RecordedFade> pitchFades = [];
 
   @override
   bool get isPlaying => playing;
@@ -35,13 +42,13 @@ class FakeVoice implements BackendVoice {
   @override
   void fadeVolume(double to, Duration duration) {
     volume = to;
-    volumeFades.add((to, duration));
+    volumeFades.add((target: to, duration: duration));
   }
 
   @override
   void fadePitch(double to, Duration duration) {
     pitch = to;
-    pitchFades.add((to, duration));
+    pitchFades.add((target: to, duration: duration));
   }
 
   @override
@@ -89,8 +96,15 @@ class FakeBackend implements AudioBackend {
     (sum, voice) => sum + voice.volumeFades.length + voice.pitchFades.length,
   );
 
-  void _use() {
+  void _throwIfBroken() {
     if (throwOnUse) throw StateError('backend broke');
+  }
+
+  /// Lets every one-shot voice reach its end.
+  void finishAllOneShots() {
+    for (final voice in oneShots) {
+      voice.finish();
+    }
   }
 
   @override
@@ -102,8 +116,8 @@ class FakeBackend implements AudioBackend {
 
   @override
   Future<Object> loadClip(String assetKey) async {
-    final name = assetKey.split('/').last.replaceAll('.ogg', '');
-    if (missing.contains(name)) throw StateError('no asset $assetKey');
+    final isMissing = missing.contains(baseNameOfAsset(assetKey));
+    if (isMissing) throw StateError('no asset $assetKey');
     loaded.add(assetKey);
     return assetKey;
   }
@@ -116,7 +130,7 @@ class FakeBackend implements AudioBackend {
     required double pitch,
     vm.Vector3? position,
   }) {
-    _use();
+    _throwIfBroken();
     final voice = FakeVoice(
       asset: clip as String,
       channel: channel,
@@ -136,7 +150,7 @@ class FakeBackend implements AudioBackend {
     required double pitch,
     required Duration fadeIn,
   }) {
-    _use();
+    _throwIfBroken();
     final voice = FakeVoice(
       asset: clip as String,
       channel: channel,
@@ -151,7 +165,7 @@ class FakeBackend implements AudioBackend {
 
   @override
   void setListener(vm.Vector3 position, vm.Vector3 forward) {
-    _use();
+    _throwIfBroken();
     listenerCalls++;
     listenerPosition = position;
     listenerForward = forward;
@@ -159,13 +173,13 @@ class FakeBackend implements AudioBackend {
 
   @override
   void setVolume(AudioChannel channel, double volume, Duration fade) {
-    _use();
+    _throwIfBroken();
     volumes[channel] = volume;
   }
 
   @override
   void setPaused(AudioChannel channel, bool paused) {
-    _use();
+    _throwIfBroken();
     this.paused[channel] = paused;
   }
 
@@ -205,7 +219,6 @@ class AudioRig {
 
   /// The file name (no directory or extension) each one-shot voice played.
   List<String> get playedFiles => [
-    for (final voice in backend.oneShots)
-      voice.asset.split('/').last.replaceAll('.ogg', ''),
+    for (final voice in backend.oneShots) baseNameOfAsset(voice.asset),
   ];
 }

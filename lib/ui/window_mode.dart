@@ -8,12 +8,12 @@ import 'package:flutter/services.dart';
 abstract interface class WindowMode {
   /// False where there is no window to switch (or nobody has written the
   /// switch yet); the interface then shows no fullscreen button.
-  bool get supported;
+  bool get isSupported;
 
   /// What the window is, or is on its way to being.
   ValueListenable<bool> get fullscreen;
 
-  void setFullscreen(bool value);
+  void setFullscreen(bool requested);
 
   /// The real thing on Windows, nothing elsewhere.
   static WindowMode forPlatform() =>
@@ -25,16 +25,16 @@ abstract interface class WindowMode {
 class NoWindowMode implements WindowMode {
   const NoWindowMode();
 
-  static final ValueNotifier<bool> _never = ValueNotifier(false);
+  static final ValueNotifier<bool> _alwaysWindowed = ValueNotifier(false);
 
   @override
-  bool get supported => false;
+  bool get isSupported => false;
 
   @override
-  ValueListenable<bool> get fullscreen => _never;
+  ValueListenable<bool> get fullscreen => _alwaysWindowed;
 
   @override
-  void setFullscreen(bool value) {}
+  void setFullscreen(bool requested) {}
 }
 
 /// Asks the runner (windows/runner/flutter_window.cpp) over the
@@ -47,28 +47,29 @@ class ChannelWindowMode implements WindowMode {
   final ValueNotifier<bool> _fullscreen = ValueNotifier(false);
 
   @override
-  bool get supported => true;
+  bool get isSupported => true;
 
   @override
   ValueListenable<bool> get fullscreen => _fullscreen;
 
   @override
-  void setFullscreen(bool value) {
-    if (_fullscreen.value == value) return;
+  void setFullscreen(bool requested) {
+    if (_fullscreen.value == requested) return;
     // The button changes at once; the window follows within a frame or two.
-    _fullscreen.value = value;
+    _fullscreen.value = requested;
     _channel
-        .invokeMethod<bool>('setFullscreen', value)
+        .invokeMethod<bool>('setFullscreen', requested)
         .then((actual) {
           // Unless something newer was asked for meanwhile, believe the
           // window.
-          if (actual != null && _fullscreen.value == value) {
+          if (actual != null && _fullscreen.value == requested) {
             _fullscreen.value = actual;
           }
         })
         .catchError((Object error) {
           debugPrint('Fullscreen could not be changed: $error');
-          if (_fullscreen.value == value) _fullscreen.value = !value;
+          // Same condition: only undo the request that failed.
+          if (_fullscreen.value == requested) _fullscreen.value = !requested;
         });
   }
 }

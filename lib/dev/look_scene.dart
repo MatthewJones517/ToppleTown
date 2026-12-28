@@ -50,96 +50,118 @@ class LookScene {
   vm.Vector3 _target = vm.Vector3(0, 2.6, -20);
   double _fovDegrees = 45;
 
-  double time = 0;
-  bool _fxLoop = false;
-  bool _jiggle = false;
-  bool _probed = false;
+  /// Seconds of scene time so far (real time scaled by --time-scale).
+  double sceneSeconds = 0;
+  bool _runsEffectLoop = false;
+  bool _jigglesWall = false;
+  bool _hasProbed = false;
 
   String get scenario => args.scenario.isEmpty ? 'gameplay' : args.scenario;
 
+  bool get _isKitScenario => scenario == 'kit';
+
   // ---- Arguments -------------------------------------------------------
 
-  bool _flag(String name) => args.extra.contains('--$name');
+  bool _hasFlag(String name) => args.extra.contains('--$name');
 
-  String? _value(String name) {
+  // The text after "--name=", or null when that argument was not given.
+  String? _valueOf(String name) {
+    final prefix = '--$name=';
     for (final arg in args.extra) {
-      if (arg.startsWith('--$name=')) return arg.substring(name.length + 3);
+      if (arg.startsWith(prefix)) return arg.substring(prefix.length);
     }
     return null;
   }
 
-  vm.Vector3? _vector(String name) {
-    final parts = _value(name)?.split(':').map(double.tryParse).toList();
+  // These are null when the argument is missing or is not a number.
+  int? _intOf(String name) => int.tryParse(_valueOf(name) ?? '');
+  double? _doubleOf(String name) => double.tryParse(_valueOf(name) ?? '');
+
+  // Reads "--name=x:y:z"; null when it is missing or malformed.
+  vm.Vector3? _vectorOf(String name) {
+    final parts = _valueOf(name)?.split(':').map(double.tryParse).toList();
     if (parts == null || parts.length != 3 || parts.contains(null)) return null;
     return vm.Vector3(parts[0]!, parts[1]!, parts[2]!);
   }
 
-  LookSettings _settings() {
-    final s = LookSettings()
-      ..outlines = !_flag('no-outlines')
-      ..ambientOcclusion = !_flag('no-ao')
-      ..bloom = !_flag('no-bloom')
-      ..vignette = !_flag('no-vignette')
-      ..fog = !_flag('no-fog')
-      ..contactShadows = _flag('contact')
-      ..shadows = !_flag('no-shadows')
-      ..depthOfField = _flag('dof')
-      ..msaa = !_flag('fxaa');
-    s.toneMapping = switch (_value('tonemap')) {
+  LookSettings _readLookSettings() {
+    final settings = LookSettings()
+      ..outlines = !_hasFlag('no-outlines')
+      ..ambientOcclusion = !_hasFlag('no-ao')
+      ..bloom = !_hasFlag('no-bloom')
+      ..vignette = !_hasFlag('no-vignette')
+      ..fog = !_hasFlag('no-fog')
+      ..contactShadows = _hasFlag('contact')
+      ..shadows = !_hasFlag('no-shadows')
+      ..depthOfField = _hasFlag('dof')
+      ..msaa = !_hasFlag('fxaa');
+    settings.toneMapping = switch (_valueOf('tonemap')) {
       'aces' => LookToneMapping.aces,
       'neutral' => LookToneMapping.neutral,
       'agx' => LookToneMapping.agx,
-      _ => s.toneMapping,
+      _ => settings.toneMapping,
     };
-    s.shadowResolution = int.tryParse(_value('shadow-res') ?? '') ?? s.shadowResolution;
-    s.shadowCascades = int.tryParse(_value('cascades') ?? '') ?? s.shadowCascades;
-    s.scatterDensity = double.tryParse(_value('scatter') ?? '') ?? s.scatterDensity;
-    return s;
+    settings.shadowResolution =
+        _intOf('shadow-res') ?? settings.shadowResolution;
+    settings.shadowCascades = _intOf('cascades') ?? settings.shadowCascades;
+    settings.scatterDensity = _doubleOf('scatter') ?? settings.scatterDensity;
+    return settings;
   }
 
   // ---- Loading ---------------------------------------------------------
 
   Future<void> load({void Function(double progress)? onProgress}) async {
-    final watch = Stopwatch()..start();
+    final stopwatch = Stopwatch()..start();
     await Scene.initializeStaticResources();
     // As the game does it: load() reads the kit and compiles the shaders.
     visuals = StylizedVisuals(
-      settings: _settings(),
-      warmUpInLoad: scenario != 'kit' && !_flag('no-warmup'),
+      settings: _readLookSettings(),
+      warmUpInLoad: !_isKitScenario && !_hasFlag('no-warmup'),
     );
     await visuals.load(onProgress: onProgress);
-    debugPrint('[look] visuals loaded in ${watch.elapsedMilliseconds} ms');
+    debugPrint('[look] visuals loaded in ${stopwatch.elapsedMilliseconds} ms');
 
-    if (scenario == 'kit') {
+    if (_isKitScenario) {
       _buildKitGrid();
     } else {
-      visuals.buildStage(scene);
-      final renderScale = double.tryParse(_value('render-scale') ?? '');
-      if (renderScale != null) scene.renderScale = renderScale;
-      _buildSlingshot();
-      if (scenario == 'perf') {
-        _buildWall(int.tryParse(_value('blocks') ?? '') ?? 150);
-      } else {
-        _buildStructure();
-      }
-      _buildCliff();
-      _pickCamera();
+      _buildGameScene();
     }
     camera = PerspectiveCamera(
       position: _eye,
       target: _target,
       fovRadiansY: _fovDegrees * math.pi / 180,
     );
-    debugPrint('[look] scene built at ${watch.elapsedMilliseconds} ms');
+    debugPrint('[look] scene built at ${stopwatch.elapsedMilliseconds} ms');
 
-    if (_flag('warm-check')) {
+    if (_hasFlag('warm-check')) {
       // What load() left uncompiled for this scene: ideally nothing.
-      final warm = Stopwatch()..start();
+      final warmUpStopwatch = Stopwatch()..start();
       await visuals.warmUp(scene, camera);
-      debugPrint('[look] second warm-up took ${warm.elapsedMilliseconds} ms');
+      debugPrint(
+        '[look] second warm-up took '
+        '${warmUpStopwatch.elapsedMilliseconds} ms',
+      );
     }
     onProgress?.call(1);
-    debugPrint('[look] ready after ${watch.elapsedMilliseconds} ms, scenario "$scenario"');
+    debugPrint(
+      '[look] ready after ${stopwatch.elapsedMilliseconds} ms, '
+      'scenario "$scenario"',
+    );
+  }
+
+  // The stage with the slingshot, something to shoot at, and a camera on it.
+  void _buildGameScene() {
+    visuals.buildStage(scene);
+    final renderScale = _doubleOf('render-scale');
+    if (renderScale != null) scene.renderScale = renderScale;
+    _buildSlingshot();
+    if (scenario == 'perf') {
+      _buildWall(_intOf('blocks') ?? 150);
+    } else {
+      _buildStructure();
+    }
+    _buildCliff();
+    _pickCamera();
   }
 
   void _pickCamera() {
@@ -160,30 +182,47 @@ class LookScene {
         _eye = vm.Vector3(7.5, 4.6, -11.5);
         _target = vm.Vector3(0.5, 2.2, -24);
         _fovDegrees = 45;
-        _fxLoop = true;
+        _runsEffectLoop = true;
       case 'perf':
-        _fxLoop = true;
-        _jiggle = true;
+        _runsEffectLoop = true;
+        _jigglesWall = true;
       default:
-        _fxLoop = true;
+        _runsEffectLoop = true;
     }
-    if (_flag('fx')) _fxLoop = true;
-    if (_flag('no-fx')) _fxLoop = false;
-    _eye = _vector('eye') ?? _eye;
-    _target = _vector('target') ?? _target;
-    _fovDegrees = double.tryParse(_value('fov') ?? '') ?? _fovDegrees;
+    if (_hasFlag('fx')) _runsEffectLoop = true;
+    if (_hasFlag('no-fx')) _runsEffectLoop = false;
+    _eye = _vectorOf('eye') ?? _eye;
+    _target = _vectorOf('target') ?? _target;
+    _fovDegrees = _doubleOf('fov') ?? _fovDegrees;
   }
 
   // ---- Content ---------------------------------------------------------
 
-  final Map<String, Node> _named = {};
-  final List<Node> _wall = [];
+  /// Where the structure (or the wall of the perf scenario) stands.
+  static const double _structureZ = -24.0;
+
+  /// The things the effect loop does something to, by name.
+  final Map<String, Node> _namedNodes = {};
+  final List<Node> _wallBlocks = [];
   late final SlingshotVisual _slingshot;
   late final TrajectoryVisual _trajectory;
-  final List<vm.Vector3> _arc = [];
+
+  /// The path the rock would fly, one point every [_arcStepSeconds].
+  final List<vm.Vector3> _arcPoints = [];
+  static const double _arcStepSeconds = 0.07;
   Node? _flyingRock;
 
-  Node _block(BlockKind kind, double x, double y, double z, {double yaw = 0, double roll = 0, String? name}) {
+  // Adds a block at (x, y, z). Giving it a [name] lets the effect loop find
+  // it later.
+  Node _addBlock(
+    BlockKind kind,
+    double x,
+    double y,
+    double z, {
+    double yaw = 0,
+    double roll = 0,
+    String? name,
+  }) {
     final node = visuals.createBlock(kind);
     node.localTransform = vm.Matrix4.compose(
       vm.Vector3(x, y, z),
@@ -192,11 +231,20 @@ class LookScene {
       vm.Vector3.all(1),
     );
     scene.add(node);
-    if (name != null) _named[name] = node;
+    if (name != null) _namedNodes[name] = node;
     return node;
   }
 
-  VillagerVisual _villager(VillagerKind kind, VillagerFace face, double x, double feetY, double z, {double yaw = 0, String? name}) {
+  // Adds a villager standing with its feet at (x, feetY, z).
+  VillagerVisual _addVillager(
+    VillagerKind kind,
+    VillagerFace face,
+    double x,
+    double feetY,
+    double z, {
+    double yaw = 0,
+    String? name,
+  }) {
     final villager = visuals.createVillager(kind)..setFace(face);
     villager.node.localTransform = vm.Matrix4.compose(
       vm.Vector3(x, feetY + villagerHeight / 2, z),
@@ -204,47 +252,94 @@ class LookScene {
       vm.Vector3.all(1),
     );
     scene.add(villager.node);
-    if (name != null) _named[name] = villager.node;
+    if (name != null) _namedNodes[name] = villager.node;
     return villager;
   }
 
-  // A small keep built from every block kind, centered on z = -24.
+  // A small keep built from every block kind.
   void _buildStructure() {
-    const z = -24.0;
+    const z = _structureZ;
     // Ground floor: stone pillars, glass walls, and a doorway.
-    _block(BlockKind.stonePillar, -3.0, 0.8, z);
-    _block(BlockKind.stonePillar, 3.0, 0.8, z);
-    _block(BlockKind.glassPanel, -2.1, 0.8, z, name: 'glass_panel');
-    _block(BlockKind.glassPanel, 2.1, 0.8, z);
-    _block(BlockKind.woodPost, -1.2, 0.8, z);
-    _block(BlockKind.woodPost, 1.2, 0.8, z);
-    _block(BlockKind.tntCrate, 0.45, 0.3, z, name: 'tnt');
-    _villager(VillagerKind.farmer, VillagerFace.idle, -0.4, 0, z + 0.05, yaw: 0.2, name: 'farmer');
+    _addBlock(BlockKind.stonePillar, -3.0, 0.8, z);
+    _addBlock(BlockKind.stonePillar, 3.0, 0.8, z);
+    _addBlock(BlockKind.glassPanel, -2.1, 0.8, z, name: 'glass_panel');
+    _addBlock(BlockKind.glassPanel, 2.1, 0.8, z);
+    _addBlock(BlockKind.woodPost, -1.2, 0.8, z);
+    _addBlock(BlockKind.woodPost, 1.2, 0.8, z);
+    _addBlock(BlockKind.tntCrate, 0.45, 0.3, z, name: 'tnt');
+    _addVillager(
+      VillagerKind.farmer,
+      VillagerFace.idle,
+      -0.4,
+      0,
+      z + 0.05,
+      yaw: 0.2,
+      name: 'farmer',
+    );
     // First floor.
-    _block(BlockKind.stoneSlab, -2.2, 1.75, z);
-    _block(BlockKind.stoneSlab, 2.2, 1.75, z);
-    _block(BlockKind.woodPlankLong, 0, 2.0, z);
-    _block(BlockKind.stoneCube, -3.0, 2.2, z);
-    _block(BlockKind.glassCube, -2.3, 2.2, z);
-    _villager(VillagerKind.knight, VillagerFace.scared, -1.55, 1.9, z + 0.05, yaw: -0.15, name: 'knight');
-    _block(BlockKind.woodCube, 3.0, 2.2, z);
-    _block(BlockKind.woodPostShort, 2.4, 2.3, z);
-    _villager(VillagerKind.jester, VillagerFace.ko, 1.6, 1.9, z + 0.05, yaw: 0.25, name: 'jester');
+    _addBlock(BlockKind.stoneSlab, -2.2, 1.75, z);
+    _addBlock(BlockKind.stoneSlab, 2.2, 1.75, z);
+    _addBlock(BlockKind.woodPlankLong, 0, 2.0, z);
+    _addBlock(BlockKind.stoneCube, -3.0, 2.2, z);
+    _addBlock(BlockKind.glassCube, -2.3, 2.2, z);
+    _addVillager(
+      VillagerKind.knight,
+      VillagerFace.scared,
+      -1.55,
+      1.9,
+      z + 0.05,
+      yaw: -0.15,
+      name: 'knight',
+    );
+    _addBlock(BlockKind.woodCube, 3.0, 2.2, z);
+    _addBlock(BlockKind.woodPostShort, 2.4, 2.3, z);
+    _addVillager(
+      VillagerKind.jester,
+      VillagerFace.knockedOut,
+      1.6,
+      1.9,
+      z + 0.05,
+      yaw: 0.25,
+      name: 'jester',
+    );
     // The tower over the doorway, with the king in it.
-    _block(BlockKind.woodPost, -0.8, 2.9, z);
-    _block(BlockKind.woodPost, 0.8, 2.9, z);
-    _villager(VillagerKind.king, VillagerFace.idle, 0, 2.1, z + 0.05, name: 'king');
-    _block(BlockKind.woodPlankLong, 0, 3.8, z);
-    _block(BlockKind.woodRoof, 0, 4.3, z);
+    _addBlock(BlockKind.woodPost, -0.8, 2.9, z);
+    _addBlock(BlockKind.woodPost, 0.8, 2.9, z);
+    _addVillager(
+      VillagerKind.king,
+      VillagerFace.idle,
+      0,
+      2.1,
+      z + 0.05,
+      name: 'king',
+    );
+    _addBlock(BlockKind.woodPlankLong, 0, 3.8, z);
+    _addBlock(BlockKind.woodRoof, 0, 4.3, z);
     // Loose pieces in front.
-    _block(BlockKind.stoneBlock, -4.6, 0.3, z + 0.9, yaw: 0.45, name: 'stone_block');
-    _block(BlockKind.woodPlankShort, 4.4, 0.1, z + 1.1, yaw: -0.6, name: 'plank_short');
-    _block(BlockKind.stoneCube, 5.3, 0.3, z + 0.2, yaw: 0.2);
-    _block(BlockKind.woodCube, -5.6, 0.3, z - 0.3, yaw: -0.3);
+    _addBlock(
+      BlockKind.stoneBlock,
+      -4.6,
+      0.3,
+      z + 0.9,
+      yaw: 0.45,
+      name: 'stone_block',
+    );
+    _addBlock(
+      BlockKind.woodPlankShort,
+      4.4,
+      0.1,
+      z + 1.1,
+      yaw: -0.6,
+      name: 'plank_short',
+    );
+    _addBlock(BlockKind.stoneCube, 5.3, 0.3, z + 0.2, yaw: 0.2);
+    _addBlock(BlockKind.woodCube, -5.6, 0.3, z - 0.3, yaw: -0.3);
   }
 
-  // The frame-rate test: a wall of [count] blocks.
+  // The frame-rate test: a wall of [count] blocks, with the villagers on
+  // top and, beside it, the things the effect loop needs.
   void _buildWall(int count) {
+    // Mixed by column and row, so the wall is not striped.
     const kinds = [
       BlockKind.woodCube,
       BlockKind.stoneCube,
@@ -257,36 +352,82 @@ class LookScene {
     ];
     const columns = 15;
     for (var i = 0; i < count; i++) {
-      final c = i % columns, r = i ~/ columns;
-      final node = _block(
-        kinds[(c * 3 + r * 5) % kinds.length],
-        (c - (columns - 1) / 2) * 0.62,
-        0.3 + r * 0.6,
-        -24,
+      final column = i % columns, row = i ~/ columns;
+      final node = _addBlock(
+        kinds[(column * 3 + row * 5) % kinds.length],
+        (column - (columns - 1) / 2) * 0.62,
+        0.3 + row * 0.6,
+        _structureZ,
       );
-      _wall.add(node);
+      _wallBlocks.add(node);
     }
-    final top = (count / columns).ceil() * 0.6;
-    _villager(VillagerKind.farmer, VillagerFace.idle, -3.0, top, -24, name: 'farmer');
-    _villager(VillagerKind.knight, VillagerFace.scared, -1.0, top, -24, name: 'knight');
-    _villager(VillagerKind.jester, VillagerFace.ko, 1.0, top, -24, name: 'jester');
-    _villager(VillagerKind.king, VillagerFace.idle, 3.0, top, -24, name: 'king');
-    _named['tnt'] = _block(BlockKind.tntCrate, 5.6, 0.3, -23.5);
-    _named['glass_panel'] = _block(BlockKind.glassPanel, -5.8, 0.8, -23.5);
-    _named['stone_block'] = _block(BlockKind.stoneBlock, -7.2, 0.3, -23.0, yaw: 0.4);
-    _named['plank_short'] = _block(BlockKind.woodPlankShort, 7.0, 0.1, -23.0, yaw: -0.5);
+    final wallTopY = (count / columns).ceil() * 0.6;
+    _addVillager(
+      VillagerKind.farmer,
+      VillagerFace.idle,
+      -3.0,
+      wallTopY,
+      _structureZ,
+      name: 'farmer',
+    );
+    _addVillager(
+      VillagerKind.knight,
+      VillagerFace.scared,
+      -1.0,
+      wallTopY,
+      _structureZ,
+      name: 'knight',
+    );
+    _addVillager(
+      VillagerKind.jester,
+      VillagerFace.knockedOut,
+      1.0,
+      wallTopY,
+      _structureZ,
+      name: 'jester',
+    );
+    _addVillager(
+      VillagerKind.king,
+      VillagerFace.idle,
+      3.0,
+      wallTopY,
+      _structureZ,
+      name: 'king',
+    );
+    _namedNodes['tnt'] = _addBlock(BlockKind.tntCrate, 5.6, 0.3, -23.5);
+    _namedNodes['glass_panel'] = _addBlock(
+      BlockKind.glassPanel,
+      -5.8,
+      0.8,
+      -23.5,
+    );
+    _namedNodes['stone_block'] = _addBlock(
+      BlockKind.stoneBlock,
+      -7.2,
+      0.3,
+      -23.0,
+      yaw: 0.4,
+    );
+    _namedNodes['plank_short'] = _addBlock(
+      BlockKind.woodPlankShort,
+      7.0,
+      0.1,
+      -23.0,
+      yaw: -0.5,
+    );
   }
 
+  // A cliff to one side with a few blocks on top.
   void _buildCliff() {
     final cliff = visuals.createStatic(StaticKind.platformCliff)
       ..position = vm.Vector3(9.4, 3.5, -30);
     scene.add(cliff);
-    const y = 3.5;
-    _block(BlockKind.woodPost, 8.4, y + 0.8, -30);
-    _block(BlockKind.woodPost, 9.6, y + 0.8, -30);
-    _block(BlockKind.woodPlankShort, 9.0, y + 1.7, -30);
-    _block(BlockKind.glassCube, 9.0, y + 2.1, -30);
-    _block(BlockKind.stoneBlock, 10.9, y + 0.3, -29.6, yaw: 0.3);
+    const topY = 3.5;
+    _addBlock(BlockKind.woodPost, 8.4, topY + 0.8, -30);
+    _addBlock(BlockKind.woodPost, 9.6, topY + 0.8, -30);
+    _addBlock(BlockKind.woodPlankShort, 9.0, topY + 1.7, -30);
+    _addBlock(BlockKind.glassCube, 9.0, topY + 2.1, -30);
+    _addBlock(BlockKind.stoneBlock, 10.9, topY + 0.3, -29.6, yaw: 0.3);
   }
 
   void _buildSlingshot() {
@@ -300,96 +441,145 @@ class LookScene {
     _slingshot.setPull(pull);
     final rock = visuals.createRock(0)..position = pull;
     scene.add(rock);
-    _named['loaded_rock'] = rock;
+    _namedNodes['loaded_rock'] = rock;
 
     // The arc the rock would fly: launch speed grows with the pull.
     final velocity = (rest - pull) * 12.0;
-    const g = 9.81;
-    const dt = 0.07;
+    const gravity = 9.81;
     for (var i = 0; i < 44; i++) {
-      final t = i * dt;
-      final p = pull + velocity * t + vm.Vector3(0, -0.5 * g * t * t, 0);
-      if (p.y < 0.05) break;
-      _arc.add(p);
+      final seconds = i * _arcStepSeconds;
+      final fall = vm.Vector3(0, -0.5 * gravity * seconds * seconds, 0);
+      final point = pull + velocity * seconds + fall;
+      // The arc ends where the rock would land.
+      if (point.y < 0.05) break;
+      _arcPoints.add(point);
     }
-    _trajectory.show(_arc);
+    _trajectory.show(_arcPoints);
   }
 
   // ---- The effect loop -------------------------------------------------
 
-  static const double _loopLength = 9.0;
-  int _loopIndex = -1;
+  static const double _loopSeconds = 9.0;
+
+  /// Which run of the loop is playing, counted from 0; -1 before the first.
+  int _currentLoop = -1;
   int _nextCue = 0;
-  double _rockTime = -1;
+  double _rockFlightSeconds = -1;
 
   vm.Vector3 _positionOf(String name, vm.Vector3 fallback) =>
-      _named[name]?.globalTransform.getTranslation() ?? fallback;
+      _namedNodes[name]?.globalTransform.getTranslation() ?? fallback;
 
-  late final List<(double, void Function())> _cues = [
-    (0.3, () {
-      // A rock flies the arc (moved by hand along it, not simulated).
-      final rock = visuals.createRock(1)..position = _arc.first;
-      scene.add(rock);
-      visuals.rockLaunched(rock);
-      _named['loaded_rock']?.visible = false;
-      _slingshot.release();
-      _flyingRock = rock;
-      _rockTime = 0;
-    }),
-    (1.0, () => visuals.impact(vm.Vector3(-0.8, 3.0, -23.6), 14, BlockMaterial.wood)),
-    (1.5, () => visuals.impact(vm.Vector3(-3.0, 1.2, -23.6), 18, BlockMaterial.stone)),
-    (2.0, () => visuals.impact(vm.Vector3(2.1, 1.0, -23.6), 12, BlockMaterial.glass)),
-    (2.4, () => visuals.impact(vm.Vector3(4.0, 0, -21.5), 20, null)),
-    (2.9, () => _shatter('glass_panel', BlockKind.glassPanel)),
-    (3.5, () => _shatter('plank_short', BlockKind.woodPlankShort)),
-    (4.1, () => _shatter('stone_block', BlockKind.stoneBlock)),
-    (4.8, () {
-      final at = _positionOf('jester', vm.Vector3(1.6, 2.35, -24));
-      _named['jester']?.visible = false;
-      visuals.villagerPoof(at);
-    }),
-    (5.6, () {
-      final at = _positionOf('tnt', vm.Vector3(0.45, 0.3, -24));
-      _named['tnt']?.visible = false;
-      visuals.explosion(at, 3.0);
-    }),
-    (6.6, () => visuals.celebrate(vm.Vector3(0, 2.2, -24))),
+  /// What happens in one run of the loop, in order.
+  late final List<({double atSeconds, void Function() fire})> _cues = [
+    (atSeconds: 0.3, fire: _launchRock),
+    (
+      atSeconds: 1.0,
+      fire: () =>
+          visuals.impact(vm.Vector3(-0.8, 3.0, -23.6), 14, BlockMaterial.wood),
+    ),
+    (
+      atSeconds: 1.5,
+      fire: () =>
+          visuals.impact(vm.Vector3(-3.0, 1.2, -23.6), 18, BlockMaterial.stone),
+    ),
+    (
+      atSeconds: 2.0,
+      fire: () =>
+          visuals.impact(vm.Vector3(2.1, 1.0, -23.6), 12, BlockMaterial.glass),
+    ),
+    (
+      atSeconds: 2.4,
+      fire: () => visuals.impact(vm.Vector3(4.0, 0, -21.5), 20, null),
+    ),
+    (atSeconds: 2.9, fire: () => _shatter('glass_panel', BlockKind.glassPanel)),
+    (
+      atSeconds: 3.5,
+      fire: () => _shatter('plank_short', BlockKind.woodPlankShort),
+    ),
+    (atSeconds: 4.1, fire: () => _shatter('stone_block', BlockKind.stoneBlock)),
+    (
+      atSeconds: 4.8,
+      fire: () {
+        final position = _positionOf(
+          'jester',
+          vm.Vector3(1.6, 2.35, _structureZ),
+        );
+        _namedNodes['jester']?.visible = false;
+        visuals.villagerPoof(position);
+      },
+    ),
+    (
+      atSeconds: 5.6,
+      fire: () {
+        final position = _positionOf('tnt', vm.Vector3(0.45, 0.3, _structureZ));
+        _namedNodes['tnt']?.visible = false;
+        visuals.explosion(position, 3.0);
+      },
+    ),
+    (
+      atSeconds: 6.6,
+      fire: () => visuals.celebrate(vm.Vector3(0, 2.2, _structureZ)),
+    ),
   ];
 
+  // A rock flies the arc (moved by hand along it, not simulated).
+  void _launchRock() {
+    final rock = visuals.createRock(1)..position = _arcPoints.first;
+    scene.add(rock);
+    visuals.rockLaunched(rock);
+    _namedNodes['loaded_rock']?.visible = false;
+    _slingshot.release();
+    _flyingRock = rock;
+    _rockFlightSeconds = 0;
+  }
+
   void _shatter(String name, BlockKind kind) {
-    final node = _named[name];
+    final node = _namedNodes[name];
     if (node == null) return;
     node.visible = false;
     visuals.blockShattered(kind, node.globalTransform);
   }
 
-  void _runLoop(double dt) {
-    final index = (time / _loopLength).floor();
-    final local = time - index * _loopLength;
-    if (index != _loopIndex) {
-      _loopIndex = index;
-      _nextCue = 0;
-      for (final node in _named.values) {
-        node.visible = true;
-      }
-      _slingshot.setPull(_arc.first);
+  void _runEffectLoop(double dt) {
+    final loop = (sceneSeconds / _loopSeconds).floor();
+    final secondsIntoLoop = sceneSeconds - loop * _loopSeconds;
+    if (loop != _currentLoop) {
+      _currentLoop = loop;
+      _restartLoop();
     }
-    while (_nextCue < _cues.length && local >= _cues[_nextCue].$1) {
-      _cues[_nextCue].$2();
+    while (_nextCue < _cues.length &&
+        secondsIntoLoop >= _cues[_nextCue].atSeconds) {
+      _cues[_nextCue].fire();
       _nextCue++;
     }
+    _moveFlyingRock(dt);
+  }
+
+  // Puts back everything the last run hid and pulls the sling again.
+  void _restartLoop() {
+    _nextCue = 0;
+    for (final node in _namedNodes.values) {
+      node.visible = true;
+    }
+    _slingshot.setPull(_arcPoints.first);
+  }
+
+  void _moveFlyingRock(double dt) {
     final rock = _flyingRock;
-    if (rock != null) {
-      _rockTime += dt;
-      final f = _rockTime / 0.07;
-      final k = f.floor();
-      if (k >= _arc.length - 1) {
-        visuals.impact(_arc.last, 20, null);
-        scene.remove(rock);
-        _flyingRock = null;
-      } else {
-        rock.position = _arc[k] + (_arc[k + 1] - _arc[k]) * (f - k);
-      }
+    if (rock == null) return;
+    _rockFlightSeconds += dt;
+    // How far along the arc the rock is, counted in arc points.
+    final arcPosition = _rockFlightSeconds / _arcStepSeconds;
+    final segment = arcPosition.floor();
+    final hasLanded = segment >= _arcPoints.length - 1;
+    if (hasLanded) {
+      visuals.impact(_arcPoints.last, 20, null);
+      scene.remove(rock);
+      _flyingRock = null;
+    } else {
+      final from = _arcPoints[segment];
+      final to = _arcPoints[segment + 1];
+      rock.position = from + (to - from) * (arcPosition - segment);
     }
   }
 
@@ -397,94 +587,137 @@ class LookScene {
 
   void onFirstFrame() {}
 
-  double _worstFrame = 0;
-  double _worstWindow = 0;
+  /// A frame longer than this is reported as slow.
+  static const double _slowFrameSeconds = 0.025;
+  double _slowestFrameSeconds = 0;
+  double _slowFrameWindowSeconds = 0;
 
   void tick(double dt) {
     final step = dt * args.timeScale;
-    time += step;
-    _updateWatch.start();
-    _updateFrames++;
-    if (scenario != 'kit') {
-      if (_fxLoop) _runLoop(step);
-      if (_jiggle) {
-        // Keep every block's transform changing, as it would under physics.
-        final wobble = math.sin(time * 5) * 0.004;
-        for (var i = 0; i < _wall.length; i++) {
-          final node = _wall[i];
-          final p = node.position;
-          node.position = vm.Vector3(p.x, p.y, -24 + (i.isEven ? wobble : -wobble));
-        }
-      }
+    sceneSeconds += step;
+    _updateStopwatch.start();
+    _updateFrameCount++;
+    if (!_isKitScenario) {
+      if (_runsEffectLoop) _runEffectLoop(step);
+      if (_jigglesWall) _jiggleWall();
       visuals.update(dt, eye: _eye, target: _target);
     }
     scene.update(step);
-    _updateWatch.stop();
+    _updateStopwatch.stop();
 
-    // Report hitches: the slowest frame of each second, when it is slow.
-    if (dt > _worstFrame) _worstFrame = dt;
-    _worstWindow += dt;
-    if (_worstWindow >= 1.0) {
-      if (_worstFrame > 0.025) {
-        debugPrint('[look] slow frame: ${(_worstFrame * 1000).toStringAsFixed(1)} ms in the second ending t=${time.toStringAsFixed(1)}');
-      }
-      _worstFrame = 0;
-      _worstWindow = 0;
-    }
+    _reportSlowFrames(dt);
 
-    if (_flag('stats')) _logStats(dt);
+    if (_hasFlag('stats')) _logStats(dt);
 
-    if (_flag('probe') && !_probed && time > 1.2) {
-      _probed = true;
+    if (_hasFlag('probe') && !_hasProbed && sceneSeconds > 1.2) {
+      _hasProbed = true;
       _probe();
     }
   }
 
-  double _statsWindow = 0;
-  final Stopwatch _updateWatch = Stopwatch();
-  int _updateFrames = 0;
+  // Keeps every block's transform changing, as it would under physics.
+  void _jiggleWall() {
+    final wobble = math.sin(sceneSeconds * 5) * 0.004;
+    for (var i = 0; i < _wallBlocks.length; i++) {
+      final node = _wallBlocks[i];
+      final position = node.position;
+      node.position = vm.Vector3(
+        position.x,
+        position.y,
+        _structureZ + (i.isEven ? wobble : -wobble),
+      );
+    }
+  }
+
+  // Reports hitches: the slowest frame of each second, when it is slow.
+  void _reportSlowFrames(double dt) {
+    if (dt > _slowestFrameSeconds) _slowestFrameSeconds = dt;
+    _slowFrameWindowSeconds += dt;
+    final isSecondOver = _slowFrameWindowSeconds >= 1.0;
+    if (!isSecondOver) return;
+    if (_slowestFrameSeconds > _slowFrameSeconds) {
+      debugPrint(
+        '[look] slow frame: '
+        '${(_slowestFrameSeconds * 1000).toStringAsFixed(1)} ms '
+        'in the second ending t=${sceneSeconds.toStringAsFixed(1)}',
+      );
+    }
+    _slowestFrameSeconds = 0;
+    _slowFrameWindowSeconds = 0;
+  }
+
+  double _statsWindowSeconds = 0;
+
+  /// Times the scene update, summed over [_updateFrameCount] frames.
+  final Stopwatch _updateStopwatch = Stopwatch();
+  int _updateFrameCount = 0;
 
   // Every two seconds: what an average frame of the last 120 cost and drew,
   // pass by pass.
   void _logStats(double dt) {
-    _statsWindow += dt;
-    if (_statsWindow < 2.0) return;
-    _statsWindow = 0;
+    _statsWindowSeconds += dt;
+    if (_statsWindowSeconds < 2.0) return;
+    _statsWindowSeconds = 0;
     final history = scene.renderStats.history;
     if (history.isEmpty) return;
-    var cpu = 0, draws = 0, instances = 0, vertices = 0, gpu = 0;
-    final passCpu = <String, int>{};
+
+    // Totals over every frame in the history; times in microseconds.
+    var cpuMicros = 0, gpuMicros = 0;
+    var draws = 0, instances = 0, vertices = 0;
+    final passCpuMicros = <String, int>{};
     final passDraws = <String, int>{};
     for (final frame in history) {
-      cpu += frame.cpuMicros;
+      cpuMicros += frame.cpuMicros;
       draws += frame.counters.draws;
       instances += frame.counters.instances;
       vertices += frame.counters.vertices;
       for (final view in frame.views) {
         for (final pass in view.passes) {
-          passCpu[pass.name] = (passCpu[pass.name] ?? 0) + pass.cpuMicros;
-          gpu += pass.gpuMicros ?? 0;
-          passDraws[pass.name] = (passDraws[pass.name] ?? 0) + pass.counters.draws;
+          passCpuMicros[pass.name] =
+              (passCpuMicros[pass.name] ?? 0) + pass.cpuMicros;
+          gpuMicros += pass.gpuMicros ?? 0;
+          passDraws[pass.name] =
+              (passDraws[pass.name] ?? 0) + pass.counters.draws;
         }
       }
     }
-    final n = history.length;
-    final passes = passCpu.keys.toList()
-      ..sort((a, b) => passCpu[b]!.compareTo(passCpu[a]!));
+
+    final frameCount = history.length;
+    // A total of microseconds as milliseconds per frame.
+    String averageMs(int totalMicros) =>
+        (totalMicros / frameCount / 1000).toStringAsFixed(2);
+    final gpuText = gpuMicros == 0
+        ? 'no gpu timing'
+        : '${averageMs(gpuMicros)} ms gpu';
+    final updateMs =
+        (_updateStopwatch.elapsedMicroseconds /
+                math.max(_updateFrameCount, 1) /
+                1000)
+            .toStringAsFixed(2);
+    final passesSlowestFirst = passCpuMicros.keys.toList()
+      ..sort((a, b) => passCpuMicros[b]!.compareTo(passCpuMicros[a]!));
+    final passTexts = [
+      for (final pass in passesSlowestFirst.take(9))
+        '$pass ${averageMs(passCpuMicros[pass]!)}ms'
+            '/${passDraws[pass]! ~/ frameCount}',
+    ];
     debugPrint(
-      '[stats] render ${(cpu / n / 1000).toStringAsFixed(2)} ms cpu, '
-      '${gpu == 0 ? 'no gpu timing' : '${(gpu / n / 1000).toStringAsFixed(2)} ms gpu'}, '
-      '${draws ~/ n} draws, ${instances ~/ n} instances, ${vertices ~/ n} vertices; '
-      'update ${(_updateWatch.elapsedMicroseconds / math.max(_updateFrames, 1) / 1000).toStringAsFixed(2)} ms; '
-      '${[for (final p in passes.take(9)) '$p ${(passCpu[p]! / n / 1000).toStringAsFixed(2)}ms/${passDraws[p]! ~/ n}'].join(', ')}',
+      '[stats] render ${averageMs(cpuMicros)} ms cpu, $gpuText, '
+      '${draws ~/ frameCount} draws, ${instances ~/ frameCount} instances, '
+      '${vertices ~/ frameCount} vertices; '
+      'update $updateMs ms; '
+      '${passTexts.join(', ')}',
     );
-    _updateWatch.reset();
-    _updateFrames = 0;
+    _updateStopwatch.reset();
+    _updateFrameCount = 0;
   }
 
   Future<void> _probe() async {
     final report = await scene.probeDepthConflicts(camera: camera);
-    debugPrint('[probe] depth conflicts from the "$scenario" camera: ${report.conflicts.length}');
+    debugPrint(
+      '[probe] depth conflicts from the "$scenario" camera: '
+      '${report.conflicts.length}',
+    );
     if (report.conflicts.isNotEmpty) debugPrint('[probe] ${report.describe()}');
     final overlaps = scene.findCoplanarOverlaps();
     debugPrint('[probe] coplanar overlaps: ${overlaps.length}');
@@ -500,6 +733,7 @@ class LookScene {
 
   // ---- The kit grid ----------------------------------------------------
 
+  // Every model of the kit, in rows on a plain floor.
   void _buildKitGrid() {
     applyLook(scene, visuals.settings);
     final kit = visuals.kit;
@@ -515,8 +749,15 @@ class LookScene {
         ),
       ),
     );
+
+    const rowStartX = -14.0;
+    const rowEndX = 16;
+    // Anything wider (hills, mountains) is left out.
+    const widestModelShown = 15;
+    const gapBetweenModels = 0.6;
+    const gapBetweenRows = 1.0;
     final ids = kit.ids.toList()..sort();
-    var x = -14.0;
+    var x = rowStartX;
     var z = 0.0;
     var rowDepth = 0.0;
     for (final id in ids) {
@@ -524,19 +765,26 @@ class LookScene {
       final bounds = node.combinedLocalBounds;
       final width = bounds == null ? 1.0 : bounds.max.x - bounds.min.x;
       final depth = bounds == null ? 1.0 : bounds.max.z - bounds.min.z;
-      final minY = bounds == null ? 0.0 : bounds.min.y;
-      if (width > 15) continue;
-      if (x + width > 16) {
-        x = -14.0;
-        z -= rowDepth + 1.0;
+      final lowestY = bounds == null ? 0.0 : bounds.min.y;
+      if (width > widestModelShown) continue;
+      final isRowFull = x + width > rowEndX;
+      if (isRowFull) {
+        // The next row goes behind this one.
+        x = rowStartX;
+        z -= rowDepth + gapBetweenRows;
         rowDepth = 0;
       }
-      node.position = vm.Vector3(x + width / 2, -minY, z);
+      // Standing on the floor, its left edge at x.
+      node.position = vm.Vector3(x + width / 2, -lowestY, z);
       scene.add(node);
-      x += width + 0.6;
+      x += width + gapBetweenModels;
       if (depth > rowDepth) rowDepth = depth;
     }
-    final view = int.tryParse(_value('view') ?? '') ?? 0;
+    _pickKitCamera();
+  }
+
+  // --view=N picks one of these cameras, each an eye and what it looks at.
+  void _pickKitCamera() {
     final views = [
       (vm.Vector3(0, 9, 14), vm.Vector3(0, 0, -6)),
       (vm.Vector3(-8, 3, 5), vm.Vector3(-8, 0.5, 0)),
@@ -545,6 +793,7 @@ class LookScene {
       (vm.Vector3(4, 4, 1), vm.Vector3(4, 0.5, -5)),
       (vm.Vector3(0, 8, -2), vm.Vector3(0, 2, -14)),
     ];
+    final view = _intOf('view') ?? 0;
     final (eye, target) = views[view.clamp(0, views.length - 1)];
     _eye = eye;
     _target = target;

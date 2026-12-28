@@ -21,6 +21,8 @@ enum BlockShape {
   roofPrism,
 }
 
+/// Every kind of block: its model, its width, height and depth in meters,
+/// and what it is made of.
 enum BlockKind {
   woodPlankLong('block_wood_plank_long', 2.4, 0.2, 0.6, BlockMaterial.wood),
   woodPlankShort('block_wood_plank_short', 1.2, 0.2, 0.6, BlockMaterial.wood),
@@ -74,6 +76,8 @@ enum VillagerKind {
   jester('villager_jester');
 
   const VillagerKind(this.assetId);
+
+  /// Base name of the model file under assets/models (plus ".glb").
   final String assetId;
 }
 
@@ -81,15 +85,18 @@ const double villagerRadius = 0.3;
 const double villagerHeight = 0.9;
 
 /// Facial expression of a little person.
-enum VillagerFace { idle, scared, ko }
+enum VillagerFace { idle, scared, knockedOut }
 
 /// Immovable level furniture.
 enum StaticKind {
-  /// Rock plateau. Flat circular top of radius 4.0 at local y = 0 (the node
-  /// origin is the center of the top surface); the rock extends 3.5 below.
+  /// Rock plateau. Flat circular top of radius [platformCliffRadius] at
+  /// local y = 0 (the node origin is the center of the top surface); the
+  /// rock extends [platformCliffDepth] below.
   platformCliff('platform_cliff');
 
   const StaticKind(this.assetId);
+
+  /// Base name of the model file under assets/models (plus ".glb").
   final String assetId;
 }
 

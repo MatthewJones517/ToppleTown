@@ -3,10 +3,15 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// The most stars one level can award.
+const int kMaxStarsPerLevel = 3;
+
+/// The player's best result on one level.
 @immutable
 class LevelProgress {
   const LevelProgress({
@@ -33,7 +38,7 @@ class LevelProgress {
     final stars = json['stars'];
     return LevelProgress(
       bestScore: score is int ? score : 0,
-      bestStars: stars is int ? stars.clamp(0, 3) : 0,
+      bestStars: stars is int ? stars.clamp(0, kMaxStarsPerLevel) : 0,
       cleared: json['cleared'] == true,
     );
   }
@@ -47,6 +52,13 @@ class LevelProgress {
 
   @override
   int get hashCode => Object.hash(bestScore, bestStars, cleared);
+
+  /// The better of this and [other], field by field.
+  LevelProgress _mergedWith(LevelProgress other) => LevelProgress(
+    bestScore: math.max(bestScore, other.bestScore),
+    bestStars: math.max(bestStars, other.bestStars),
+    cleared: cleared || other.cleared,
+  );
 
   @override
   String toString() =>
@@ -101,16 +113,19 @@ class MemoryProgressStore extends ChangeNotifier implements ProgressStore {
     required bool cleared,
   }) {
     if (!cleared) return false;
-    final old = progressFor(levelId);
-    final next = LevelProgress(
-      bestScore: score > old.bestScore ? score : old.bestScore,
-      bestStars: stars > old.bestStars ? stars : old.bestStars,
+    final previous = progressFor(levelId);
+    final attempt = LevelProgress(
+      bestScore: score,
+      bestStars: stars,
       cleared: true,
     );
-    if (next == old) return false;
-    _levels[levelId] = next;
-    changed();
-    return old.cleared && score > old.bestScore;
+    final updated = previous._mergedWith(attempt);
+    if (updated == previous) return false;
+    _levels[levelId] = updated;
+    didChange();
+    final beatEarlierClearedScore =
+        previous.cleared && score > previous.bestScore;
+    return beatEarlierClearedScore;
   }
 
   @override
@@ -120,7 +135,7 @@ class MemoryProgressStore extends ChangeNotifier implements ProgressStore {
   set muted(bool value) {
     if (_muted == value) return;
     _muted = value;
-    changed();
+    didChange();
   }
 
   @override
@@ -130,7 +145,7 @@ class MemoryProgressStore extends ChangeNotifier implements ProgressStore {
   set fullscreen(bool value) {
     if (_fullscreen == value) return;
     _fullscreen = value;
-    changed();
+    didChange();
   }
 
   @override
@@ -138,43 +153,38 @@ class MemoryProgressStore extends ChangeNotifier implements ProgressStore {
     _levels.clear();
     _muted = false;
     _fullscreen = false;
-    changed();
+    didChange();
   }
 
   /// Called after every change; subclasses save here.
   @protected
-  void changed() => notifyListeners();
+  void didChange() => notifyListeners();
 
   /// Everything as plain JSON-encodable data.
   @protected
   Map<String, Object> snapshot() => {
     'muted': _muted,
     'fullscreen': _fullscreen,
-    'levels': {for (final e in _levels.entries) e.key: e.value.toJson()},
+    'levels': {
+      for (final MapEntry(key: levelId, value: progress) in _levels.entries)
+        levelId: progress.toJson(),
+    },
   };
 
   /// Merges saved data in, keeping whichever side is better per level.
   @protected
   void mergeSnapshot(Object? json) {
     if (json is! Map) return;
-    final levels = json['levels'];
-    if (levels is Map) {
-      for (final entry in levels.entries) {
-        final id = entry.key;
-        if (id is! String) continue;
+    final savedLevels = json['levels'];
+    if (savedLevels is Map) {
+      for (final entry in savedLevels.entries) {
+        final levelId = entry.key;
+        if (levelId is! String) continue;
         final saved = LevelProgress.fromJson(entry.value);
-        final mine = progressFor(id);
-        _levels[id] = LevelProgress(
-          bestScore: saved.bestScore > mine.bestScore
-              ? saved.bestScore
-              : mine.bestScore,
-          bestStars: saved.bestStars > mine.bestStars
-              ? saved.bestStars
-              : mine.bestStars,
-          cleared: saved.cleared || mine.cleared,
-        );
+        _levels[levelId] = saved._mergedWith(progressFor(levelId));
       }
     }
+    // A setting switched on in either place stays on.
     if (json['muted'] == true) _muted = true;
     if (json['fullscreen'] == true) _fullscreen = true;
   }
@@ -197,26 +207,27 @@ class SharedPrefsProgressStore extends MemoryProgressStore {
   late final Future<void> ready;
 
   SharedPreferences? _prefs;
-  bool _loading = true;
+  bool _isLoading = true;
 
   Future<void> _load() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       _prefs = prefs;
-      final raw = prefs.getString(storageKey);
-      if (raw != null) mergeSnapshot(jsonDecode(raw));
+      final savedJson = prefs.getString(storageKey);
+      if (savedJson != null) mergeSnapshot(jsonDecode(savedJson));
     } catch (error) {
       debugPrint('Progress could not be loaded: $error');
     }
-    _loading = false;
+    _isLoading = false;
     // Anything recorded while loading is now merged with what was saved.
-    changed();
+    didChange();
   }
 
   @override
-  void changed() {
-    super.changed();
-    if (_loading) return;
+  void didChange() {
+    super.didChange();
+    // Saving now would overwrite the saved data before it has been merged in.
+    if (_isLoading) return;
     final prefs = _prefs;
     if (prefs == null) return;
     final String encoded = jsonEncode(snapshot());

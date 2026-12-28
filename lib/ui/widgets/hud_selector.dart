@@ -26,36 +26,36 @@ class HudSelector<T> extends StatefulWidget {
 }
 
 class _HudSelectorState<T> extends State<HudSelector<T>> with SafeSetState {
-  late T _value = widget.select(widget.hud.value);
+  late T _selected = widget.select(widget.hud.value);
 
   @override
   void initState() {
     super.initState();
-    widget.hud.addListener(_changed);
+    widget.hud.addListener(_rebuildIfSelectionChanged);
   }
 
   @override
   void didUpdateWidget(HudSelector<T> oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.hud != widget.hud) {
-      oldWidget.hud.removeListener(_changed);
-      widget.hud.addListener(_changed);
+      oldWidget.hud.removeListener(_rebuildIfSelectionChanged);
+      widget.hud.addListener(_rebuildIfSelectionChanged);
     }
-    _value = widget.select(widget.hud.value);
+    _selected = widget.select(widget.hud.value);
   }
 
   @override
   void dispose() {
-    widget.hud.removeListener(_changed);
+    widget.hud.removeListener(_rebuildIfSelectionChanged);
     super.dispose();
   }
 
-  void _changed() {
-    final next = widget.select(widget.hud.value);
-    if (next == _value) return;
-    safeSetState(() => _value = next);
+  void _rebuildIfSelectionChanged() {
+    final nowSelected = widget.select(widget.hud.value);
+    if (nowSelected == _selected) return;
+    safeSetState(() => _selected = nowSelected);
   }
 
   @override
-  Widget build(BuildContext context) => widget.builder(context, _value);
+  Widget build(BuildContext context) => widget.builder(context, _selected);
 }

@@ -19,7 +19,7 @@ import '../game/contract/audio.dart';
 class MuteGate implements GameAudio {
   MuteGate(this.inner, {bool muted = false, this.silence})
     : muted = ValueNotifier(muted) {
-    this.muted.addListener(_onMuted);
+    this.muted.addListener(_onMutedChanged);
     if (muted) silence?.call(true);
   }
 
@@ -29,19 +29,22 @@ class MuteGate implements GameAudio {
   /// Silences (true) or restores (false) everything [inner] plays.
   final void Function(bool muted)? silence;
 
-  final Map<SfxLoop, ({double volume, double pitch})> _loops = {};
+  /// What the game last asked of each loop. Only kept when there is no
+  /// [silence], so the loops can be turned back up to it after a mute.
+  final Map<SfxLoop, ({double volume, double pitch})> _requestedLoops = {};
 
-  void _onMuted() {
+  void _onMutedChanged() {
     final silence = this.silence;
     if (silence != null) {
       silence(muted.value);
       return;
     }
-    for (final entry in _loops.entries) {
+    for (final MapEntry(key: loop, value: requested)
+        in _requestedLoops.entries) {
       inner.setLoop(
-        entry.key,
-        volume: muted.value ? 0 : entry.value.volume,
-        pitch: entry.value.pitch,
+        loop,
+        volume: muted.value ? 0 : requested.volume,
+        pitch: requested.pitch,
       );
     }
   }
@@ -62,11 +65,12 @@ class MuteGate implements GameAudio {
 
   @override
   void setLoop(SfxLoop loop, {required double volume, double pitch = 1}) {
-    if (silence != null) {
+    final mutesAtTheOutput = silence != null;
+    if (mutesAtTheOutput) {
       inner.setLoop(loop, volume: volume, pitch: pitch);
       return;
     }
-    _loops[loop] = (volume: volume, pitch: pitch);
+    _requestedLoops[loop] = (volume: volume, pitch: pitch);
     inner.setLoop(loop, volume: muted.value ? 0 : volume, pitch: pitch);
   }
 
@@ -76,7 +80,7 @@ class MuteGate implements GameAudio {
 
   @override
   void dispose() {
-    muted.removeListener(_onMuted);
+    muted.removeListener(_onMutedChanged);
     muted.dispose();
     inner.dispose();
   }
@@ -101,6 +105,7 @@ class UiSounds {
   void hover() => play(Sfx.uiHover, volume: 0.5);
 }
 
+/// Hands [UiSounds] down the widget tree.
 class UiSoundScope extends InheritedWidget {
   const UiSoundScope({super.key, required this.sounds, required super.child});
 

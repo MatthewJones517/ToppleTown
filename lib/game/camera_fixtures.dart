@@ -36,7 +36,7 @@ abstract final class CameraFixtures {
   /// two of its floors, and two more on low plinths on the grass to either
   /// side. Ten meters from the grass to the roof ridge.
   static LevelSpec keep() {
-    const top = platformCliffDepth;
+    const cliffTop = platformCliffDepth;
     const z = -28.0;
     return LevelSpec(
       id: 'test_keep',
@@ -44,33 +44,35 @@ abstract final class CameraFixtures {
       tagline: 'A tall keep on the rock, and two on the grass.',
       blocks: [
         // Stone ground floor.
-        BlockSpec.at(BlockKind.stonePillar, -0.95, top + 0.8, z),
-        BlockSpec.at(BlockKind.stonePillar, 0.95, top + 0.8, z),
-        BlockSpec.at(BlockKind.stoneSlab, 0, top + 1.75, z),
+        BlockSpec.at(BlockKind.stonePillar, -0.95, cliffTop + 0.8, z),
+        BlockSpec.at(BlockKind.stonePillar, 0.95, cliffTop + 0.8, z),
+        BlockSpec.at(BlockKind.stoneSlab, 0, cliffTop + 1.75, z),
         // Stone first floor.
-        BlockSpec.at(BlockKind.stonePillar, -0.95, top + 2.7, z),
-        BlockSpec.at(BlockKind.stonePillar, 0.95, top + 2.7, z),
-        BlockSpec.at(BlockKind.stoneSlab, 0, top + 3.65, z),
+        BlockSpec.at(BlockKind.stonePillar, -0.95, cliffTop + 2.7, z),
+        BlockSpec.at(BlockKind.stonePillar, 0.95, cliffTop + 2.7, z),
+        BlockSpec.at(BlockKind.stoneSlab, 0, cliffTop + 3.65, z),
         // Wooden lookout.
-        BlockSpec.at(BlockKind.woodPost, -1.0, top + 4.6, z),
-        BlockSpec.at(BlockKind.woodPost, 1.0, top + 4.6, z),
-        BlockSpec.at(BlockKind.woodPlankLong, 0, top + 5.5, z),
-        BlockSpec.at(BlockKind.woodRoof, 0, top + 6.0, z),
+        BlockSpec.at(BlockKind.woodPost, -1.0, cliffTop + 4.6, z),
+        BlockSpec.at(BlockKind.woodPost, 1.0, cliffTop + 4.6, z),
+        BlockSpec.at(BlockKind.woodPlankLong, 0, cliffTop + 5.5, z),
+        BlockSpec.at(BlockKind.woodRoof, 0, cliffTop + 6.0, z),
         // Plinths on the grass.
         BlockSpec.at(BlockKind.stoneBlock, -7.0, 0.3, -26),
         BlockSpec.at(BlockKind.stoneBlock, 7.0, 0.3, -26),
       ],
       villagers: [
-        VillagerSpec(VillagerKind.king, vm.Vector3(0, top + 4.25, z)),
-        VillagerSpec(VillagerKind.knight, vm.Vector3(0, top + 0.45, z)),
+        VillagerSpec(VillagerKind.king, vm.Vector3(0, cliffTop + 4.25, z)),
+        VillagerSpec(VillagerKind.knight, vm.Vector3(0, cliffTop + 0.45, z)),
         VillagerSpec(VillagerKind.farmer, vm.Vector3(-7.0, 1.05, -26)),
         VillagerSpec(VillagerKind.jester, vm.Vector3(7.0, 1.05, -26)),
       ],
-      statics: [StaticSpec(StaticKind.platformCliff, vm.Vector3(0, top, z))],
+      statics: [
+        StaticSpec(StaticKind.platformCliff, vm.Vector3(0, cliffTop, z)),
+      ],
       maxShots: 6,
       threeStarShots: 3,
       twoStarShots: 4,
-      focus: vm.Vector3(0, top + 1.5, -27.5),
+      focus: vm.Vector3(0, cliffTop + 1.5, -27.5),
       focusRadius: 9,
     );
   }
@@ -110,22 +112,27 @@ abstract final class CameraFixtures {
     final blocks = <BlockSpec>[];
     final villagers = <VillagerSpec>[];
     const kinds = VillagerKind.values;
-    for (var i = 0; i < 5; i++) {
-      final x = (i - 2) * 4.0;
+    const towerCount = 5;
+    const middleTower = 2;
+    for (var tower = 0; tower < towerCount; tower++) {
+      final x = (tower - middleTower) * 4.0;
       blocks
         ..add(BlockSpec.at(BlockKind.woodPost, x - 1.0, 0.8, z))
         ..add(BlockSpec.at(BlockKind.woodPost, x + 1.0, 0.8, z))
         ..add(BlockSpec.at(BlockKind.woodPlankLong, x, 1.7, z));
-      var floor = 1.8;
-      if (i == 2) {
+      var topFloorHeight = 1.8;
+      if (tower == middleTower) {
         blocks
           ..add(BlockSpec.at(BlockKind.woodPost, x - 1.0, 2.6, z))
           ..add(BlockSpec.at(BlockKind.woodPost, x + 1.0, 2.6, z))
           ..add(BlockSpec.at(BlockKind.woodPlankLong, x, 3.5, z));
-        floor = 3.6;
+        topFloorHeight = 3.6;
       }
       villagers.add(
-        VillagerSpec(kinds[i % kinds.length], vm.Vector3(x, floor + 0.45, z)),
+        VillagerSpec(
+          kinds[tower % kinds.length],
+          vm.Vector3(x, topFloorHeight + 0.45, z),
+        ),
       );
     }
     return LevelSpec(

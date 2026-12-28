@@ -78,20 +78,55 @@ class AudioStats {
       '$loopDeferred stopped $loopStops';
 }
 
+/// One variation of a sound that loaded: its base file name, and the clip
+/// handle the backend plays.
+typedef _Variation = ({String file, Object clip});
+
+/// A one-shot voice that sounds, and the sound it plays.
 class _LiveVoice {
   _LiveVoice(this.voice, this.sfx);
   final BackendVoice voice;
   final Sfx sfx;
 }
 
-class _LoopState {
+/// The latest start of one [Sfx], which its next play is measured against.
+class _LastPlay {
+  int variationIndex = noVariation;
+
+  /// Base name of the file that played. Null before the first play.
+  String? file;
+
+  /// Null before the first play.
+  Duration? startedAt;
+
+  /// Null before the first play, and when the engine could not start one.
   BackendVoice? voice;
+
+  // The gain the voice was asked for before crowd scaling, and the crowd
+  // scaling it got: a louder request inside the retrigger interval raises
+  // the voice to its own gain under the same scaling.
+  double gain = 0;
+  double crowdScale = 1;
+}
+
+/// One [SfxLoop]: its voice, what the engine was last told, and what the
+/// game has asked for since.
+class _LoopState {
+  /// Null while the loop is stopped.
+  BackendVoice? voice;
+
+  // What the engine was last told, and when.
   double sentVolume = 0;
   double sentPitch = 1;
-  double wantVolume = 0;
-  double wantPitch = 1;
   Duration sentAt = Duration.zero;
-  bool pending = false;
+
+  // The newest values the game asked for.
+  double wantedVolume = 0;
+  double wantedPitch = 1;
+
+  /// Whether the wanted values are held back until the retune interval has
+  /// passed.
+  bool isRetuneDeferred = false;
 }
 
 /// [GameAudio] over SoLoud.
@@ -151,6 +186,8 @@ class SoloudGameAudio implements GameAudio {
 
   final math.Random _random;
   final void Function(String message) _log;
+
+  /// The time since some fixed moment; only differences are used.
   late final Duration Function() _clock;
 
   final AudioStats stats = AudioStats();
@@ -166,52 +203,46 @@ class SoloudGameAudio implements GameAudio {
   String? _failure;
 
   /// Files that did not load, as base names. Their sounds are silent.
-  List<String> get missingFiles => List.unmodifiable(_missing);
-  final List<String> _missing = [];
+  List<String> get missingFiles => List.unmodifiable(_missingFiles);
+  final List<String> _missingFiles = [];
+
+  /// The error of the file that failed last; one stands for all in the log.
+  String _lastLoadError = '';
 
   /// How many sound files are loaded.
-  int get loadedFileCount => _loadedFiles;
-  int _loadedFiles = 0;
+  int get loadedFileCount => _loadedFileCount;
+  int _loadedFileCount = 0;
 
   /// How long [load] took, engine start included.
   Duration get loadTime => _loadTime;
   Duration _loadTime = Duration.zero;
 
   // By Sfx.index: the variations that loaded.
-  final List<List<({String file, Object clip})>> _sfxClips = [
+  final List<List<_Variation>> _variationsBySfx = [
     for (final _ in Sfx.values) const [],
   ];
-  // By SfxLoop.index.
+  // By SfxLoop.index: null for a loop whose file did not load.
   final List<Object?> _loopClips = List<Object?>.filled(
     SfxLoop.values.length,
     null,
   );
 
   // By Sfx.index.
-  final List<int> _lastVariation = List<int>.filled(Sfx.values.length, -1);
-  final List<Duration?> _lastStart = List<Duration?>.filled(
-    Sfx.values.length,
-    null,
-  );
-  final List<BackendVoice?> _lastVoice = List<BackendVoice?>.filled(
-    Sfx.values.length,
-    null,
-  );
-  // The gain the last voice of each sound was asked for, before and after
-  // crowd scaling: a louder request inside the retrigger interval raises it.
-  final List<double> _lastGain = List<double>.filled(Sfx.values.length, 0);
-  final List<double> _lastCrowd = List<double>.filled(Sfx.values.length, 1);
-  final List<String?> _lastFile = List<String?>.filled(Sfx.values.length, null);
+  final List<_LastPlay> _lastPlays = [for (final _ in Sfx.values) _LastPlay()];
 
   // By SfxFamily.index: the voices that sound, oldest first.
-  final List<List<_LiveVoice>> _live = [
+  final List<List<_LiveVoice>> _liveVoicesByFamily = [
     for (final _ in SfxFamily.values) <_LiveVoice>[],
   ];
 
+  // By SfxLoop.index.
   final List<_LoopState> _loops = [
     for (final _ in SfxLoop.values) _LoopState(),
   ];
-  bool _loopsPending = false;
+
+  /// Whether any loop has a deferred retune, so the per-frame calls need
+  /// not look at every loop to find out.
+  bool _hasDeferredRetunes = false;
 
   Future<void>? _loading;
 
@@ -221,6 +252,8 @@ class SoloudGameAudio implements GameAudio {
   @override
   Future<void> load() => _loading ??= _load();
 
+  // [dispose] may be called while this awaits. It then leaves the backend
+  // alone, and this releases it at the next step.
   Future<void> _load() async {
     final watch = Stopwatch()..start();
     try {
@@ -239,56 +272,75 @@ class SoloudGameAudio implements GameAudio {
       return;
     }
 
-    final names = <String>{
+    final fileNames = <String>{
       for (final sfx in Sfx.values) ...sfx.files,
       for (final loop in SfxLoop.values) loop.file,
     };
-    final clips = <String, Object>{};
-    await Future.wait([
-      for (final name in names)
-        () async {
-          try {
-            clips[name] = await backend.loadClip('assets/audio/$name.ogg');
-          } on Object catch (error) {
-            _missing.add(name);
-            _lastLoadError = '$error';
-          }
-        }(),
-    ]);
+    final clipsByFile = await _decodeClips(fileNames);
     if (_state == AudioState.disposed) {
       _disposeBackend();
       return;
     }
 
-    for (final sfx in Sfx.values) {
-      _sfxClips[sfx.index] = [
-        for (final file in sfx.files)
-          if (clips[file] case final clip?) (file: file, clip: clip),
-      ];
-    }
-    for (final loop in SfxLoop.values) {
-      _loopClips[loop.index] = clips[loop.file];
-    }
-    _loadedFiles = clips.length;
+    _assignClips(clipsByFile);
+    _loadedFileCount = clipsByFile.length;
     _state = AudioState.ready;
-    _applyVolumes(Duration.zero);
-    if (_pausedAll) _setPaused(AudioChannel.master, true);
-    if (_worldPaused) _setPaused(AudioChannel.world, true);
+    _applyControlsSetBeforeLoad();
     _loadTime = watch.elapsed;
-    if (_missing.isNotEmpty) {
-      _missing.sort();
-      _log(
-        '${_missing.length} of ${names.length} sound files did not load and '
-        'stay silent: ${_missing.join(', ')} ($_lastLoadError)',
-      );
-    }
-    _log(
-      'ready: ${clips.length} of ${names.length} files in '
-      '${_loadTime.inMilliseconds} ms',
+    _missingFiles.sort();
+    _logLoadResult(
+      loadedCount: clipsByFile.length,
+      wantedCount: fileNames.length,
     );
   }
 
-  String _lastLoadError = '';
+  /// Decodes the files side by side and returns the clips by file name. A
+  /// file that fails is noted in [_missingFiles] and left out.
+  Future<Map<String, Object>> _decodeClips(Set<String> fileNames) async {
+    final clipsByFile = <String, Object>{};
+    Future<void> decode(String name) async {
+      try {
+        clipsByFile[name] = await backend.loadClip('assets/audio/$name.ogg');
+      } on Object catch (error) {
+        _missingFiles.add(name);
+        _lastLoadError = '$error';
+      }
+    }
+
+    await Future.wait([for (final name in fileNames) decode(name)]);
+    return clipsByFile;
+  }
+
+  void _assignClips(Map<String, Object> clipsByFile) {
+    for (final sfx in Sfx.values) {
+      _variationsBySfx[sfx.index] = [
+        for (final file in sfx.files)
+          if (clipsByFile[file] case final clip?) (file: file, clip: clip),
+      ];
+    }
+    for (final loop in SfxLoop.values) {
+      _loopClips[loop.index] = clipsByFile[loop.file];
+    }
+  }
+
+  void _applyControlsSetBeforeLoad() {
+    _applyAllVolumes(Duration.zero);
+    if (_isPausedAll) _setPaused(AudioChannel.master, true);
+    if (_isWorldPaused) _setPaused(AudioChannel.world, true);
+  }
+
+  void _logLoadResult({required int loadedCount, required int wantedCount}) {
+    if (_missingFiles.isNotEmpty) {
+      _log(
+        '${_missingFiles.length} of $wantedCount sound files did not load and '
+        'stay silent: ${_missingFiles.join(', ')} ($_lastLoadError)',
+      );
+    }
+    _log(
+      'ready: $loadedCount of $wantedCount files in '
+      '${_loadTime.inMilliseconds} ms',
+    );
+  }
 
   /// Plays a one-shot. [volume] 0 to 1, [pitch] a playback-rate multiplier.
   /// A world sound with a [position] is placed in 3D; interface sounds
@@ -304,102 +356,141 @@ class SoloudGameAudio implements GameAudio {
     try {
       _play(sfx, volume, pitch, position);
     } on Object catch (error) {
-      _failed('play', error);
+      _reportFailure('play', error);
     }
   }
 
   void _play(Sfx sfx, double volume, double pitch, vm.Vector3? position) {
     // Also false for NaN.
-    if (!(volume > MixLimits.silence)) return;
+    if (!(volume > MixLimits.silenceThreshold)) return;
     final mix = sfxMix(sfx);
-    final index = sfx.index;
+    final lastPlay = _lastPlays[sfx.index];
     final gain = (volume > 1 ? 1.0 : volume) * mix.gain;
     final now = _clock();
-    if (_loopsPending) _flushLoops(now);
+    if (_hasDeferredRetunes) _sendDeferredRetunes(now);
 
-    final last = _lastStart[index];
-    if (last != null &&
-        (now - last).inMicroseconds < mix.minIntervalMs * 1000) {
-      // Too soon for another copy. When several hits land together the
-      // loudest one should be heard, whichever came first.
-      final voice = _lastVoice[index];
-      if (voice != null &&
-          gain > _lastGain[index] * MixLimits.louderRatio &&
-          voice.isPlaying) {
-        _lastGain[index] = gain;
-        voice.fadeVolume(gain * _lastCrowd[index], MixLimits.boostFade);
-        stats.boosted++;
-      } else {
-        stats.gated++;
-      }
+    if (_isInsideRetriggerInterval(lastPlay, mix, now)) {
+      _boostOrDropRepeat(lastPlay, gain);
       return;
     }
 
-    final variations = _sfxClips[index];
+    final variations = _variationsBySfx[sfx.index];
     if (variations.isEmpty) {
       stats.unavailable++;
       return;
     }
 
     final family = mix.family;
-    final live = _live[family.index];
-    _prune(live);
-    while (live.length >= family.maxVoices) {
-      live.removeAt(0).voice.fadeOut(MixLimits.stealFade);
-      stats.stolen++;
-    }
-    final crowd = crowdGain(live.length, family.crowding);
+    final familyVoices = _liveVoicesByFamily[family.index];
+    _makeRoomForOneVoice(familyVoices, family);
+    final crowdScale = crowdGain(familyVoices.length, family.crowding);
 
-    final pick = pickVariation(
+    final variationIndex = pickVariation(
       variations.length,
-      _lastVariation[index],
+      lastPlay.variationIndex,
       _random,
     );
-    var rate = pitch.isFinite ? pitch : 1.0;
-    if (mix.pitchJitter > 0) {
-      rate *= 1 + mix.pitchJitter * (_random.nextDouble() * 2 - 1);
-    }
-    rate = rate.clamp(MixLimits.minPitch, MixLimits.maxPitch);
+    final variation = variations[variationIndex];
+    final rate = _jitteredRate(pitch, mix.pitchJitter);
 
-    _lastStart[index] = now;
-    _lastVariation[index] = pick;
-    _lastFile[index] = variations[pick].file;
-    _lastGain[index] = gain;
-    _lastCrowd[index] = crowd;
+    lastPlay
+      ..startedAt = now
+      ..variationIndex = variationIndex
+      ..file = variation.file
+      ..gain = gain
+      ..crowdScale = crowdScale;
     final voice = backend.playOneShot(
-      variations[pick].clip,
+      variation.clip,
       channel: mix.channel,
-      volume: gain * crowd,
+      volume: gain * crowdScale,
       pitch: rate,
-      position: mix.positional ? position : null,
+      position: mix.isPositional ? position : null,
     );
-    _lastVoice[index] = voice;
+    lastPlay.voice = voice;
     if (voice == null) {
       stats.unavailable++;
     } else {
-      live.add(_LiveVoice(voice, sfx));
+      familyVoices.add(_LiveVoice(voice, sfx));
       stats.played++;
       final peaks = stats.peakVoices;
-      if (live.length > peaks[family.index]) peaks[family.index] = live.length;
+      if (familyVoices.length > peaks[family.index]) {
+        peaks[family.index] = familyVoices.length;
+      }
     }
 
-    for (final other in mix.chokes) {
-      final others = _live[sfxMix(other).family.index];
-      for (var i = others.length - 1; i >= 0; i--) {
-        if (others[i].sfx != other) continue;
-        others.removeAt(i).voice.fadeOut(MixLimits.chokeFade);
+    _chokeLiveVoicesOf(mix.chokes);
+  }
+
+  static bool _isInsideRetriggerInterval(
+    _LastPlay lastPlay,
+    SfxMix mix,
+    Duration now,
+  ) {
+    final startedAt = lastPlay.startedAt;
+    if (startedAt == null) return false;
+    final microsSinceStart = (now - startedAt).inMicroseconds;
+    final intervalMicros =
+        mix.minIntervalMs * Duration.microsecondsPerMillisecond;
+    return microsSinceStart < intervalMicros;
+  }
+
+  /// Handles a play that comes too soon for another copy of its sound. When
+  /// several hits land together the loudest one should be heard, whichever
+  /// came first: a clearly louder request raises the voice that just
+  /// started, and any other is dropped.
+  void _boostOrDropRepeat(_LastPlay lastPlay, double gain) {
+    final voice = lastPlay.voice;
+    final isClearlyLouder = gain > lastPlay.gain * MixLimits.louderRatio;
+    if (voice != null && isClearlyLouder && voice.isPlaying) {
+      lastPlay.gain = gain;
+      voice.fadeVolume(gain * lastPlay.crowdScale, MixLimits.boostFade);
+      stats.boosted++;
+    } else {
+      stats.gated++;
+    }
+  }
+
+  /// Forgets the voices of [family] that ended, then fades out its oldest
+  /// ones until one more fits under the cap.
+  void _makeRoomForOneVoice(List<_LiveVoice> familyVoices, SfxFamily family) {
+    _removeEndedVoices(familyVoices);
+    while (familyVoices.length >= family.maxVoices) {
+      final oldest = familyVoices.removeAt(0);
+      oldest.voice.fadeOut(MixLimits.stealFade);
+      stats.stolen++;
+    }
+  }
+
+  /// The playback rate of one play: [pitch], moved at random by up to
+  /// [pitchJitter] either way, kept inside the allowed range.
+  double _jitteredRate(double pitch, double pitchJitter) {
+    var rate = pitch.isFinite ? pitch : 1.0;
+    if (pitchJitter > 0) {
+      final randomFromMinusOneToOne = _random.nextDouble() * 2 - 1;
+      rate *= 1 + pitchJitter * randomFromMinusOneToOne;
+    }
+    return rate.clamp(MixLimits.minPitch, MixLimits.maxPitch);
+  }
+
+  void _chokeLiveVoicesOf(List<Sfx> chokedSounds) {
+    for (final chokedSfx in chokedSounds) {
+      final familyVoices = _liveVoicesByFamily[sfxMix(chokedSfx).family.index];
+      // Backwards, so that removing one does not shift those still to visit.
+      for (var i = familyVoices.length - 1; i >= 0; i--) {
+        if (familyVoices[i].sfx != chokedSfx) continue;
+        familyVoices.removeAt(i).voice.fadeOut(MixLimits.chokeFade);
         stats.choked++;
       }
     }
   }
 
-  static void _prune(List<_LiveVoice> live) {
-    var kept = 0;
-    for (var i = 0; i < live.length; i++) {
-      final entry = live[i];
-      if (entry.voice.isPlaying) live[kept++] = entry;
+  static void _removeEndedVoices(List<_LiveVoice> voices) {
+    var keptCount = 0;
+    for (var i = 0; i < voices.length; i++) {
+      final entry = voices[i];
+      if (entry.voice.isPlaying) voices[keptCount++] = entry;
     }
-    live.length = kept;
+    voices.length = keptCount;
   }
 
   /// Starts or retunes a loop; a [volume] of 0 fades it out and stops it.
@@ -413,7 +504,7 @@ class SoloudGameAudio implements GameAudio {
     try {
       _setLoop(loop, volume, pitch);
     } on Object catch (error) {
-      _failed('setLoop', error);
+      _reportFailure('setLoop', error);
     }
   }
 
@@ -425,93 +516,116 @@ class SoloudGameAudio implements GameAudio {
         ? pitch.clamp(MixLimits.minPitch, MixLimits.maxPitch)
         : 1.0;
 
-    if (gain <= MixLimits.silence) {
-      state.pending = false;
-      final voice = state.voice;
-      if (voice != null) {
-        state.voice = null;
-        stats.loopStops++;
-        voice.fadeOut(mix.fadeOut);
-      }
+    if (gain <= MixLimits.silenceThreshold) {
+      _stopLoop(state, mix);
       return;
     }
-
     final voice = state.voice;
-    if (voice == null || !voice.isPlaying) {
-      final clip = _loopClips[loop.index];
-      if (clip == null) {
-        stats.unavailable++;
-        return;
-      }
-      state
-        ..pending = false
-        ..sentVolume = gain
-        ..sentPitch = rate
-        ..sentAt = _clock()
-        ..voice = backend.playLoop(
-          clip,
-          channel: mix.channel,
-          volume: gain,
-          pitch: rate,
-          fadeIn: mix.fadeIn,
-        );
-      if (state.voice == null) {
-        stats.unavailable++;
-      } else {
-        stats.loopStarts++;
-      }
+    final isPlaying = voice != null && voice.isPlaying;
+    if (!isPlaying) {
+      _startLoop(loop, state, mix, gain, rate);
       return;
     }
+    _retuneLoop(state, mix, gain, rate);
+  }
 
+  void _stopLoop(_LoopState state, LoopMix mix) {
+    state.isRetuneDeferred = false;
+    final voice = state.voice;
+    if (voice == null) return;
+    state.voice = null;
+    stats.loopStops++;
+    voice.fadeOut(mix.fadeOut);
+  }
+
+  void _startLoop(
+    SfxLoop loop,
+    _LoopState state,
+    LoopMix mix,
+    double gain,
+    double rate,
+  ) {
+    final clip = _loopClips[loop.index];
+    if (clip == null) {
+      stats.unavailable++;
+      return;
+    }
     state
-      ..wantVolume = gain
-      ..wantPitch = rate;
-    if ((gain - state.sentVolume).abs() < MixLimits.volumeEpsilon &&
-        (rate - state.sentPitch).abs() < MixLimits.pitchEpsilon) {
-      state.pending = false;
+      ..isRetuneDeferred = false
+      ..sentVolume = gain
+      ..sentPitch = rate
+      ..sentAt = _clock()
+      ..voice = backend.playLoop(
+        clip,
+        channel: mix.channel,
+        volume: gain,
+        pitch: rate,
+        fadeIn: mix.fadeIn,
+      );
+    if (state.voice == null) {
+      stats.unavailable++;
+    } else {
+      stats.loopStarts++;
+    }
+  }
+
+  /// Moves a playing loop to [gain] and [rate]: not at all when the change
+  /// is too small to hear, and later when the engine was told less than the
+  /// retune interval ago.
+  void _retuneLoop(_LoopState state, LoopMix mix, double gain, double rate) {
+    state
+      ..wantedVolume = gain
+      ..wantedPitch = rate;
+    final isVolumeAsSent =
+        (gain - state.sentVolume).abs() < MixLimits.volumeEpsilon;
+    final isPitchAsSent =
+        (rate - state.sentPitch).abs() < MixLimits.pitchEpsilon;
+    if (isVolumeAsSent && isPitchAsSent) {
+      state.isRetuneDeferred = false;
       stats.loopSkips++;
       return;
     }
     final now = _clock();
     if (now - state.sentAt < MixLimits.minRetuneInterval) {
-      state.pending = true;
-      _loopsPending = true;
+      state.isRetuneDeferred = true;
+      _hasDeferredRetunes = true;
       stats.loopDeferred++;
       return;
     }
-    _retune(state, mix, now);
+    _sendRetune(state, mix, now);
   }
 
-  void _retune(_LoopState state, LoopMix mix, Duration now) {
+  /// Glides the loop's voice to the wanted volume and pitch.
+  void _sendRetune(_LoopState state, LoopMix mix, Duration now) {
     final voice = state.voice;
-    state.pending = false;
+    state.isRetuneDeferred = false;
     if (voice == null) return;
-    if ((state.wantVolume - state.sentVolume).abs() >=
+    if ((state.wantedVolume - state.sentVolume).abs() >=
         MixLimits.volumeEpsilon) {
-      voice.fadeVolume(state.wantVolume, mix.retuneFade);
-      state.sentVolume = state.wantVolume;
+      voice.fadeVolume(state.wantedVolume, mix.retuneFade);
+      state.sentVolume = state.wantedVolume;
     }
-    if ((state.wantPitch - state.sentPitch).abs() >= MixLimits.pitchEpsilon) {
-      voice.fadePitch(state.wantPitch, mix.retuneFade);
-      state.sentPitch = state.wantPitch;
+    if ((state.wantedPitch - state.sentPitch).abs() >= MixLimits.pitchEpsilon) {
+      voice.fadePitch(state.wantedPitch, mix.retuneFade);
+      state.sentPitch = state.wantedPitch;
     }
     state.sentAt = now;
     stats.loopRetunes++;
   }
 
-  // Sends the loop changes that were held back, once their interval passed.
-  void _flushLoops(Duration now) {
-    var stillPending = false;
+  /// Sends the retunes that were held back, once their interval has passed.
+  void _sendDeferredRetunes(Duration now) {
+    var isAnyStillDeferred = false;
     for (final loop in SfxLoop.values) {
       final state = _loops[loop.index];
-      if (!state.pending) continue;
+      if (!state.isRetuneDeferred) continue;
       if (now - state.sentAt < MixLimits.minRetuneInterval) {
-        stillPending = true;
+        isAnyStillDeferred = true;
       } else {
-        _retune(state, loopMix(loop), now);
+        _sendRetune(state, loopMix(loop), now);
       }
     }
-    _loopsPending = stillPending;
+    _hasDeferredRetunes = isAnyStillDeferred;
   }
 
   /// Where the listener (camera) is, once per frame.
@@ -520,9 +634,9 @@ class SoloudGameAudio implements GameAudio {
     if (_state != AudioState.ready) return;
     try {
       backend.setListener(position, forward);
-      if (_loopsPending) _flushLoops(_clock());
+      if (_hasDeferredRetunes) _sendDeferredRetunes(_clock());
     } on Object catch (error) {
-      _failed('setListener', error);
+      _reportFailure('setListener', error);
     }
   }
 
@@ -532,25 +646,25 @@ class SoloudGameAudio implements GameAudio {
   double get masterVolume => _masterVolume;
   double _masterVolume = 1;
   set masterVolume(double value) {
-    _masterVolume = _unit(value);
-    _applyMaster(MixLimits.controlFade);
+    _masterVolume = _clampToUnit(value);
+    _applyMasterVolume(MixLimits.controlFade);
   }
 
   /// Silences everything without touching [masterVolume] or stopping any
   /// sound: loops go on unheard.
-  bool get muted => _muted;
-  bool _muted = false;
+  bool get muted => _isMuted;
+  bool _isMuted = false;
   set muted(bool value) {
-    if (_muted == value) return;
-    _muted = value;
-    _applyMaster(MixLimits.controlFade);
+    if (_isMuted == value) return;
+    _isMuted = value;
+    _applyMasterVolume(MixLimits.controlFade);
   }
 
   /// The music volume, 0 to 1, on top of [masterVolume].
   double get musicVolume => _musicVolume;
   double _musicVolume = 1;
   set musicVolume(double value) {
-    _musicVolume = _unit(value);
+    _musicVolume = _clampToUnit(value);
     _setVolume(AudioChannel.music, _musicVolume, MixLimits.controlFade);
   }
 
@@ -559,49 +673,50 @@ class SoloudGameAudio implements GameAudio {
   double get effectsVolume => _effectsVolume;
   double _effectsVolume = 1;
   set effectsVolume(double value) {
-    _effectsVolume = _unit(value);
+    _effectsVolume = _clampToUnit(value);
     _setVolume(AudioChannel.world, _effectsVolume, MixLimits.controlFade);
     _setVolume(AudioChannel.ui, _effectsVolume, MixLimits.controlFade);
   }
 
   /// Whether [pauseAll] is in force.
-  bool get isPaused => _pausedAll;
-  bool _pausedAll = false;
+  bool get isPaused => _isPausedAll;
+  bool _isPausedAll = false;
 
   /// Freezes every sound where it is, music and interface included, until
   /// [resumeAll]: for when the window loses focus. Sounds asked for while
   /// paused start when it ends.
   void pauseAll() {
-    if (_pausedAll) return;
-    _pausedAll = true;
+    if (_isPausedAll) return;
+    _isPausedAll = true;
     _setPaused(AudioChannel.master, true);
   }
 
   void resumeAll() {
-    if (!_pausedAll) return;
-    _pausedAll = false;
+    if (!_isPausedAll) return;
+    _isPausedAll = false;
     _setPaused(AudioChannel.master, false);
   }
 
   /// Freezes gameplay sound only (impacts, voices, the rock, the ambience),
   /// while music and interface sounds play on: for a pause menu whose
   /// buttons should still click.
-  bool get worldPaused => _worldPaused;
-  bool _worldPaused = false;
+  bool get worldPaused => _isWorldPaused;
+  bool _isWorldPaused = false;
   set worldPaused(bool value) {
-    if (_worldPaused == value) return;
-    _worldPaused = value;
+    if (_isWorldPaused == value) return;
+    _isWorldPaused = value;
     _setPaused(AudioChannel.world, value);
   }
 
-  static double _unit(double value) =>
+  /// [value] kept inside 0 to 1; anything that is not a number counts as 0.
+  static double _clampToUnit(double value) =>
       value.isFinite ? value.clamp(0.0, 1.0) : 0.0;
 
-  void _applyMaster(Duration fade) =>
-      _setVolume(AudioChannel.master, _muted ? 0 : _masterVolume, fade);
+  void _applyMasterVolume(Duration fade) =>
+      _setVolume(AudioChannel.master, _isMuted ? 0 : _masterVolume, fade);
 
-  void _applyVolumes(Duration fade) {
-    _applyMaster(fade);
+  void _applyAllVolumes(Duration fade) {
+    _applyMasterVolume(fade);
     _setVolume(AudioChannel.music, _musicVolume, fade);
     _setVolume(AudioChannel.world, _effectsVolume, fade);
     _setVolume(AudioChannel.ui, _effectsVolume, fade);
@@ -612,7 +727,7 @@ class SoloudGameAudio implements GameAudio {
     try {
       backend.setVolume(channel, volume, fade);
     } on Object catch (error) {
-      _failed('setVolume', error);
+      _reportFailure('setVolume', error);
     }
   }
 
@@ -621,7 +736,7 @@ class SoloudGameAudio implements GameAudio {
     try {
       backend.setPaused(channel, paused);
     } on Object catch (error) {
-      _failed('setPaused', error);
+      _reportFailure('setPaused', error);
     }
   }
 
@@ -629,13 +744,13 @@ class SoloudGameAudio implements GameAudio {
 
   /// The voices of [family] that sound now.
   int liveVoices(SfxFamily family) {
-    final live = _live[family.index];
+    final familyVoices = _liveVoicesByFamily[family.index];
     try {
-      _prune(live);
+      _removeEndedVoices(familyVoices);
     } on Object catch (error) {
-      _failed('liveVoices', error);
+      _reportFailure('liveVoices', error);
     }
-    return live.length;
+    return familyVoices.length;
   }
 
   /// The one-shot voices that sound now, over every family.
@@ -652,7 +767,7 @@ class SoloudGameAudio implements GameAudio {
     try {
       return _loops[loop.index].voice?.isPlaying ?? false;
     } on Object catch (error) {
-      _failed('isLoopPlaying', error);
+      _reportFailure('isLoopPlaying', error);
       return false;
     }
   }
@@ -664,13 +779,13 @@ class SoloudGameAudio implements GameAudio {
     try {
       return backend.activeVoiceCount;
     } on Object catch (error) {
-      _failed('activeVoiceCount', error);
+      _reportFailure('activeVoiceCount', error);
       return 0;
     }
   }
 
   /// The file the last voice of [sfx] played, or null before the first.
-  String? lastFile(Sfx sfx) => _lastFile[sfx.index];
+  String? lastFile(Sfx sfx) => _lastPlays[sfx.index].file;
 
   /// Stops everything and releases the audio engine. Every later call is
   /// silent. Call it once, when the app closes.
@@ -679,8 +794,8 @@ class SoloudGameAudio implements GameAudio {
     if (_state == AudioState.disposed) return;
     final wasReady = _state == AudioState.ready;
     _state = AudioState.disposed;
-    for (final live in _live) {
-      live.clear();
+    for (final familyVoices in _liveVoicesByFamily) {
+      familyVoices.clear();
     }
     for (final loop in _loops) {
       loop.voice = null;
@@ -693,16 +808,18 @@ class SoloudGameAudio implements GameAudio {
     try {
       backend.dispose();
     } on Object catch (error) {
-      _failed('dispose', error);
+      _reportFailure('dispose', error);
     }
   }
 
-  final Set<String> _reported = {};
+  /// The operations whose failure was logged already.
+  final Set<String> _reportedOperations = {};
 
-  void _failed(String what, Object error) {
+  /// Counts a backend call that threw, and logs the first of each kind.
+  void _reportFailure(String operation, Object error) {
     stats.errors++;
-    if (_reported.add(what)) {
-      _log('$what failed, and will not be reported again: $error');
+    if (_reportedOperations.add(operation)) {
+      _log('$operation failed, and will not be reported again: $error');
     }
   }
 }

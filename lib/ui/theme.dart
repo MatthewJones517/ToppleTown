@@ -31,6 +31,9 @@ abstract final class UiColors {
 
   /// Secondary text on cream.
   static const Color inkSoft = Color(0xFF7A5A3C);
+
+  /// Small lettering on a wood panel.
+  static const Color inkOnWood = Color(0xFF4A2A0E);
 }
 
 abstract final class UiFonts {
@@ -70,10 +73,19 @@ abstract final class UiText {
       color: color,
       height: height,
       letterSpacing: spacing,
-      fontWeight: FontWeight.values[(weight ~/ 100 - 1).clamp(0, 8)],
+      fontWeight: _fontWeightFor(weight),
       fontVariations: [FontVariation('wght', weight.toDouble())],
       decoration: TextDecoration.none,
     );
+  }
+
+  /// The named weight for a variable-font [weight], rounded down to a whole
+  /// hundred. [FontWeight.values] runs w100, w200 ... w900, so 600 sits at
+  /// index 5.
+  static FontWeight _fontWeightFor(int weight) {
+    final lastIndex = FontWeight.values.length - 1;
+    final index = (weight ~/ 100 - 1).clamp(0, lastIndex);
+    return FontWeight.values[index];
   }
 }
 
@@ -89,20 +101,36 @@ TextStyle uiNumberStyle(double size, {Color? color}) => UiText.body(
 /// 12500 becomes "12,500".
 String formatPoints(int value) {
   final digits = value.abs().toString();
-  final out = StringBuffer(value < 0 ? '-' : '');
+  final formatted = StringBuffer(value < 0 ? '-' : '');
   for (var i = 0; i < digits.length; i++) {
-    if (i > 0 && (digits.length - i) % 3 == 0) out.write(',');
-    out.write(digits[i]);
+    final digitsLeft = digits.length - i;
+    final startsGroupOfThree = i > 0 && digitsLeft % 3 == 0;
+    if (startsGroupOfThree) formatted.write(',');
+    formatted.write(digits[i]);
   }
-  return out.toString();
+  return formatted.toString();
 }
 
+/// The canvas the interface is designed on, in design units: exactly this
+/// tall, and at least this wide.
+const int _designHeight = 720;
+const int _minDesignWidth = 1000;
+
+const double _minUiScale = 0.4;
+const double _maxUiScale = 4.0;
+
+/// How many logical pixels one design unit takes in a window of [size].
+///
 /// The interface is designed on a canvas 720 units tall and at least 1000
 /// wide, then scaled as a whole. So the scale follows the window's short
 /// side, and a narrow window shrinks things rather than overflowing.
 double uiScaleFor(Size size) {
   if (size.isEmpty || !size.isFinite) return 1;
-  return math.min(size.height / 720, size.width / 1000).clamp(0.4, 4.0);
+  final scaleToFitHeight = size.height / _designHeight;
+  final scaleToFitWidth = size.width / _minDesignWidth;
+  return math
+      .min(scaleToFitHeight, scaleToFitWidth)
+      .clamp(_minUiScale, _maxUiScale);
 }
 
 /// Lays [child] out in design units and paints it scaled to fill the space
@@ -119,15 +147,15 @@ class ScaledUi extends StatelessWidget {
         final size = constraints.biggest;
         if (size.isEmpty || !size.isFinite) return const SizedBox.shrink();
         final scale = uiScaleFor(size);
-        final design = size / scale;
+        final designSize = size / scale;
         return FittedBox(
           fit: BoxFit.fill,
           child: SizedBox(
-            width: design.width,
-            height: design.height,
+            width: designSize.width,
+            height: designSize.height,
             child: UiScale(
               scale: scale,
-              designSize: design,
+              designSize: designSize,
               child: MediaQuery.withNoTextScaling(child: child),
             ),
           ),
@@ -146,7 +174,10 @@ class UiScale extends InheritedWidget {
     required super.child,
   });
 
+  /// Logical pixels per design unit.
   final double scale;
+
+  /// The size of the game view in design units.
   final Size designSize;
 
   static UiScale of(BuildContext context) {

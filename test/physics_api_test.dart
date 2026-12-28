@@ -24,10 +24,17 @@ void main() {
   test('mass: density sets it, RigidBody.mass is added on top', () {
     final physics = HeadlessPhysics(gravity: vm.Vector3.zero());
     double speedAfterImpulse({double density = 1, double? mass}) {
-      final node = Node(localTransform: vm.Matrix4.translation(vm.Vector3(0, 0, physics.root.children.length * 10.0)));
+      // Each box gets a spot of its own, 10 m from the last one.
+      final ownSpotZ = physics.root.children.length * 10.0;
+      final node = Node(
+        localTransform: vm.Matrix4.translation(vm.Vector3(0, 0, ownSpotZ)),
+      );
       node.addComponent(RigidBody(mass: mass));
       node.addComponent(
-        Collider(shape: unitBox(), material: PhysicsMaterial(density: density)),
+        Collider(
+          shape: unitBox(),
+          material: PhysicsMaterial(density: density),
+        ),
       );
       physics.root.add(node);
       node.body.applyImpulse(vm.Vector3(12, 0, 0));
@@ -38,9 +45,11 @@ void main() {
     final density1 = speedAfterImpulse();
     final density4 = speedAfterImpulse(density: 4);
     final density1Mass3 = speedAfterImpulse(mass: 3);
-    note('12 N*s impulse on a 1 m^3 box: density 1 -> $density1 m/s, '
-        'density 4 -> $density4 m/s, density 1 + RigidBody(mass: 3) -> '
-        '$density1Mass3 m/s');
+    note(
+      '12 N*s impulse on a 1 m^3 box: density 1 -> $density1 m/s, '
+      'density 4 -> $density4 m/s, density 1 + RigidBody(mass: 3) -> '
+      '$density1Mass3 m/s',
+    );
     expect(density1, closeTo(12, 1e-3)); // 1 kg
     expect(density4, closeTo(3, 1e-3)); // 4 kg
     expect(density1Mass3, closeTo(3, 1e-3)); // 1 + 3 = 4 kg, NOT 3 kg
@@ -64,8 +73,10 @@ void main() {
       atWorldPoint: vm.Vector3(20.5, 0, 0),
     );
     physics.step();
-    note('off-centre impulse: linear ${spun.body.linearVelocity}, '
-        'angular ${spun.body.angularVelocity}');
+    note(
+      'off-centre impulse: linear ${spun.body.linearVelocity}, '
+      'angular ${spun.body.angularVelocity}',
+    );
     expect(spun.body.linearVelocity.z, closeTo(-5, 1e-3));
     expect(spun.body.angularVelocity.length, greaterThan(1));
     physics.dispose();
@@ -85,6 +96,8 @@ void main() {
         material: const PhysicsMaterial(density: 2),
         linearVelocity: vm.Vector3(0, -speed, 0),
       );
+      // The volume of the ball (4/3 pi r^3, with r^3 = 0.125) times its
+      // density.
       const mass = 4.0 / 3.0 * 3.141592653589793 * 0.125 * 2;
 
       var stepsUntilEvent = 0;
@@ -101,12 +114,14 @@ void main() {
         impulse += contact.impulse;
       }
       final contact = began.contacts.first;
-      note('ball ${mass.toStringAsFixed(3)} kg hits floor at $speed m/s: '
-          '${began.contacts.length} contact(s), impulse '
-          '${impulse.toStringAsFixed(2)} N*s (m*v = '
-          '${(mass * speed).toStringAsFixed(2)}), normal ${contact.worldNormal}, '
-          'A=${began.nodeA.name} B=${began.nodeB.name}, synchronous: '
-          '$deliveredSynchronously');
+      note(
+        'ball ${mass.toStringAsFixed(3)} kg hits floor at $speed m/s: '
+        '${began.contacts.length} contact(s), impulse '
+        '${impulse.toStringAsFixed(2)} N*s (m*v = '
+        '${(mass * speed).toStringAsFixed(2)}), normal ${contact.worldNormal}, '
+        'A=${began.nodeA.name} B=${began.nodeB.name}, synchronous: '
+        '$deliveredSynchronously',
+      );
       expect(deliveredSynchronously, isFalse);
       expect(impulse, closeTo(mass * speed, mass * speed * 0.25));
 
@@ -115,7 +130,10 @@ void main() {
       physics.advance(2.0);
       await physics.pump();
       expect(events.length, before);
-      expect(identical(began.nodeA, ball) || identical(began.nodeB, ball), isTrue);
+      expect(
+        identical(began.nodeA, ball) || identical(began.nodeB, ball),
+        isTrue,
+      );
       await subscription.cancel();
       physics.dispose();
     }
@@ -124,7 +142,11 @@ void main() {
   test('collision events: a slow settle versus a hard hit on a box', () async {
     final physics = HeadlessPhysics();
     physics.addFloor();
-    final target = physics.addBody(unitBox(), vm.Vector3(0, 0.5, 0), name: 'target');
+    final target = physics.addBody(
+      unitBox(),
+      vm.Vector3(0, 0.5, 0),
+      name: 'target',
+    );
     physics.advance(1.0);
     final impulses = <String, double>{};
     final subscription = physics.world.collisions.listen((event) {
@@ -145,18 +167,20 @@ void main() {
       ccd: true,
       linearVelocity: vm.Vector3(-20, 0, 0),
     );
-    final speeds = <double>[];
+    final speedChanges = <double>[];
     for (var i = 0; i < 30; i++) {
-      final before = target.body.linearVelocity.length;
+      final speedBefore = target.body.linearVelocity.length;
       physics.step();
-      speeds.add((target.body.linearVelocity.length - before).abs());
+      speedChanges.add((target.body.linearVelocity.length - speedBefore).abs());
       await physics.pump();
     }
-    final largestStepChange = speeds.reduce((a, b) => a > b ? a : b);
-    note('2 kg ball at 20 m/s into a resting 1 kg box: event impulse '
-        '${impulses['ball']?.toStringAsFixed(2)} N*s, largest one-step speed '
-        'change of the box ${largestStepChange.toStringAsFixed(2)} m/s, ball '
-        'ends at ${ball.body.linearVelocity.x.toStringAsFixed(2)} m/s');
+    final largestStepChange = speedChanges.reduce((a, b) => a > b ? a : b);
+    note(
+      '2 kg ball at 20 m/s into a resting 1 kg box: event impulse '
+      '${impulses['ball']?.toStringAsFixed(2)} N*s, largest one-step speed '
+      'change of the box ${largestStepChange.toStringAsFixed(2)} m/s, ball '
+      'ends at ${ball.body.linearVelocity.x.toStringAsFixed(2)} m/s',
+    );
     expect(impulses['ball'], greaterThan(5));
     await subscription.cancel();
     physics.dispose();
@@ -182,11 +206,13 @@ void main() {
       return z;
     }
 
-    final without = finalZ(ccd: false);
+    final withoutCcd = finalZ(ccd: false);
     final withCcd = finalZ(ccd: true);
-    note('100 m/s ball vs 0.1 m wall at z=-10 after 0.5 s: z=$without without '
-        'CCD, z=$withCcd with CCD');
-    expect(without, lessThan(-10.5)); // went through
+    note(
+      '100 m/s ball vs 0.1 m wall at z=-10 after 0.5 s: z=$withoutCcd without '
+      'CCD, z=$withCcd with CCD',
+    );
+    expect(withoutCcd, lessThan(-10.5)); // went through
     expect(withCcd, greaterThan(-10)); // stopped by the wall
   });
 
@@ -196,8 +222,10 @@ void main() {
     final box = physics.addBody(unitBox(), vm.Vector3(0, 2, 0));
     expect(box.body.isSleeping, isFalse);
     final restAfter = physics.advanceUntilRest();
-    note('box dropped from 2 m is asleep after ${restAfter?.toStringAsFixed(2)} s '
-        '(lands at about 0.55 s)');
+    note(
+      'box dropped from 2 m is asleep after ${restAfter?.toStringAsFixed(2)} s '
+      '(lands at about 0.55 s)',
+    );
     expect(restAfter, isNotNull);
     expect(physics.isAtRest, isTrue);
 
@@ -225,8 +253,10 @@ void main() {
     expect(body.handle, isNull);
     expect(body.isMounted, isFalse);
     physics.advance(1.5);
-    note('after removing the sleeping box underneath, the top box is at '
-        'y=${top.simPosition.y.toStringAsFixed(3)}');
+    note(
+      'after removing the sleeping box underneath, the top box is at '
+      'y=${top.simPosition.y.toStringAsFixed(3)}',
+    );
     expect(top.simPosition.y, closeTo(0.5, 0.02));
 
     // A removed node can be added back; it gets a fresh body at its transform.
@@ -238,36 +268,43 @@ void main() {
     physics.dispose();
   });
 
-  test('removal: a node can be removed from inside a collision listener', () async {
-    final physics = HeadlessPhysics();
-    physics.addFloor();
-    final target = physics.addBody(unitBox(), vm.Vector3(0, 0.5, 0), name: 'target');
-    final ball = physics.addBody(
-      const SphereShape(radius: 0.3),
-      vm.Vector3(0, 3, 0),
-      name: 'ball',
-    );
-    var removed = false;
-    final subscription = physics.world.collisions.listen((event) {
-      if (event is! CollisionBegan || removed) return;
-      final names = {event.nodeA.name, event.nodeB.name};
-      if (names.contains('ball') && names.contains('target')) {
-        removed = true;
-        target.detach(); // same as physics.root.remove(target)
+  test(
+    'removal: a node can be removed from inside a collision listener',
+    () async {
+      final physics = HeadlessPhysics();
+      physics.addFloor();
+      final target = physics.addBody(
+        unitBox(),
+        vm.Vector3(0, 0.5, 0),
+        name: 'target',
+      );
+      final ball = physics.addBody(
+        const SphereShape(radius: 0.3),
+        vm.Vector3(0, 3, 0),
+        name: 'ball',
+      );
+      var removed = false;
+      final subscription = physics.world.collisions.listen((event) {
+        if (event is! CollisionBegan || removed) return;
+        final names = {event.nodeA.name, event.nodeB.name};
+        if (names.contains('ball') && names.contains('target')) {
+          removed = true;
+          target.detach(); // same as physics.root.remove(target)
+        }
+      });
+      for (var i = 0; i < 120; i++) {
+        physics.step();
+        await physics.pump();
       }
-    });
-    for (var i = 0; i < 120; i++) {
-      physics.step();
-      await physics.pump();
-    }
-    expect(removed, isTrue);
-    expect(target.parent, isNull);
-    expect(target.body.handle, isNull);
-    // With the box gone the ball ends up on the floor.
-    expect(ball.simPosition.y, closeTo(0.3, 0.02));
-    await subscription.cancel();
-    physics.dispose();
-  });
+      expect(removed, isTrue);
+      expect(target.parent, isNull);
+      expect(target.body.handle, isNull);
+      // With the box gone the ball ends up on the floor.
+      expect(ball.simPosition.y, closeTo(0.3, 0.02));
+      await subscription.cancel();
+      physics.dispose();
+    },
+  );
 
   test('body type can be switched while simulating', () async {
     final physics = HeadlessPhysics();
@@ -298,56 +335,65 @@ void main() {
     box.body.type = BodyType.dynamic_;
     box.body.linearVelocity = vm.Vector3(4, 0, 0);
     physics.advance(0.25);
-    note('fixed -> dynamic -> fixed -> kinematic -> dynamic all took effect; '
-        'released box is at ${box.simPosition}');
+    note(
+      'fixed -> dynamic -> fixed -> kinematic -> dynamic all took effect; '
+      'released box is at ${box.simPosition}',
+    );
     expect(box.simPosition.x, closeTo(1, 0.05));
     physics.dispose();
   });
 
-  test('kinematic bodies push dynamic ones; teleporting a dynamic body', () async {
-    final physics = HeadlessPhysics();
-    physics.addFloor();
-    final pusher = physics.addBody(
-      unitBox(),
-      vm.Vector3(-3, 0.5, 0),
-      type: BodyType.kinematic,
-    );
-    final box = physics.addBody(unitBox(), vm.Vector3(0, 0.5, 0));
-    // Without this turn of the event loop the kinematic body's fixedUpdate
-    // has not started running and it would ignore its node.
-    await physics.pump();
-    for (var i = 0; i < 120; i++) {
-      pusher.position = vm.Vector3(-3 + (i + 1) * 0.03, 0.5, 0);
-      physics.step();
-    }
-    note('kinematic box moved from x=-3 to x=0.6, pushed the dynamic box to '
-        'x=${box.simPosition.x.toStringAsFixed(2)}');
-    expect(box.simPosition.x, greaterThan(1.0));
+  test(
+    'kinematic bodies push dynamic ones; teleporting a dynamic body',
+    () async {
+      final physics = HeadlessPhysics();
+      physics.addFloor();
+      final pusher = physics.addBody(
+        unitBox(),
+        vm.Vector3(-3, 0.5, 0),
+        type: BodyType.kinematic,
+      );
+      final box = physics.addBody(unitBox(), vm.Vector3(0, 0.5, 0));
+      // Without this turn of the event loop the kinematic body's fixedUpdate
+      // has not started running and it would ignore its node.
+      await physics.pump();
+      for (var i = 0; i < 120; i++) {
+        pusher.position = vm.Vector3(-3 + (i + 1) * 0.03, 0.5, 0);
+        physics.step();
+      }
+      note(
+        'kinematic box moved from x=-3 to x=0.6, pushed the dynamic box to '
+        'x=${box.simPosition.x.toStringAsFixed(2)}',
+      );
+      expect(box.simPosition.x, greaterThan(1.0));
 
-    // Writing the node transform of a dynamic body does NOT move the body:
-    // the next step writes the solver pose straight back over it.
-    final beforeX = box.simPosition.x;
-    box.position = vm.Vector3(10, 4, 0);
-    physics.step();
-    final viaNode = box.simPosition.clone();
-    expect(viaNode.x, closeTo(beforeX, 0.1));
-    expect(box.position.x, closeTo(beforeX, 0.1));
-    // The explicit teleport on the simulation.
-    physics.world.simulation.setBodyPose(
-      box.body.handle!,
-      vm.Vector3(-10, 4, 0),
-      vm.Quaternion.identity(),
-    );
-    physics.step();
-    final viaSim = box.simPosition.clone();
-    note('dynamic body after node.position = (10,4,0): sim at $viaNode; after '
-        'simulation.setBodyPose(-10,4,0): sim at $viaSim');
-    // setBodyPose moves the body but keeps its velocity (here the ~1.7 m/s it
-    // had from being pushed), so zero the velocities too when resetting.
-    expect(viaSim.x, closeTo(-10, 0.1));
-    expect(viaSim.y, closeTo(4, 0.1));
-    physics.dispose();
-  });
+      // Writing the node transform of a dynamic body does NOT move the body:
+      // the next step writes the solver pose straight back over it.
+      final beforeX = box.simPosition.x;
+      box.position = vm.Vector3(10, 4, 0);
+      physics.step();
+      final viaNode = box.simPosition.clone();
+      expect(viaNode.x, closeTo(beforeX, 0.1));
+      expect(box.position.x, closeTo(beforeX, 0.1));
+      // The explicit teleport on the simulation.
+      physics.world.simulation.setBodyPose(
+        box.body.handle!,
+        vm.Vector3(-10, 4, 0),
+        vm.Quaternion.identity(),
+      );
+      physics.step();
+      final viaSim = box.simPosition.clone();
+      note(
+        'dynamic body after node.position = (10,4,0): sim at $viaNode; after '
+        'simulation.setBodyPose(-10,4,0): sim at $viaSim',
+      );
+      // setBodyPose moves the body but keeps its velocity (here the ~1.7 m/s it
+      // had from being pushed), so zero the velocities too when resetting.
+      expect(viaSim.x, closeTo(-10, 0.1));
+      expect(viaSim.y, closeTo(4, 0.1));
+      physics.dispose();
+    },
+  );
 
   test('friction and restitution', () {
     double slideDistance(double friction) {
@@ -373,16 +419,17 @@ void main() {
         vm.Vector3(0, 2.5, 0),
         material: material,
       );
-      var landed = false;
-      var peak = 0.0;
+      // The ball's radius is 0.5, so on the floor its center is at y = 0.5.
+      var hasLanded = false;
+      var peakAfterLanding = 0.0;
       for (var i = 0; i < 240; i++) {
         physics.step();
         final y = ball.simPosition.y;
-        if (!landed && y < 0.56) landed = true;
-        if (landed && y > peak) peak = y;
+        if (!hasLanded && y < 0.56) hasLanded = true;
+        if (hasLanded && y > peakAfterLanding) peakAfterLanding = y;
       }
       physics.dispose();
-      return peak - 0.5;
+      return peakAfterLanding - 0.5;
     }
 
     final slippery = slideDistance(0.1);
@@ -395,13 +442,17 @@ void main() {
         restitutionCombine: CombineRule.max,
       ),
     );
-    note('box sliding at 5 m/s on the default floor (friction 0.5): stops after '
-        '${slippery.toStringAsFixed(2)} m with friction 0.1, '
-        '${grippy.toStringAsFixed(2)} m with friction 0.9');
-    note('ball dropped 2 m: rebounds ${dead.toStringAsFixed(2)} m with '
-        'restitution 0, ${averaged.toStringAsFixed(2)} m with 0.8 (averaged '
-        'with the floor 0.0), ${maxed.toStringAsFixed(2)} m with 0.8 and '
-        'CombineRule.max');
+    note(
+      'box sliding at 5 m/s on the default floor (friction 0.5): stops after '
+      '${slippery.toStringAsFixed(2)} m with friction 0.1, '
+      '${grippy.toStringAsFixed(2)} m with friction 0.9',
+    );
+    note(
+      'ball dropped 2 m: rebounds ${dead.toStringAsFixed(2)} m with '
+      'restitution 0, ${averaged.toStringAsFixed(2)} m with 0.8 (averaged '
+      'with the floor 0.0), ${maxed.toStringAsFixed(2)} m with 0.8 and '
+      'CombineRule.max',
+    );
     expect(slippery, greaterThan(grippy * 1.5));
     expect(dead, lessThan(0.05));
     expect(averaged, closeTo(0.32, 0.05)); // (0.8 + 0.0) / 2 = 0.4, squared
@@ -458,10 +509,12 @@ void main() {
     physics.root.add(twoColliders);
 
     physics.advance(3);
-    note('at rest: pyramid y=${pyramid.simPosition.y.toStringAsFixed(3)}, '
-        'compound L y=${compound.simPosition.y.toStringAsFixed(3)} '
-        '(${compound.getComponent<Collider>()!.handles.length} handle(s)), '
-        'two-collider L y=${twoColliders.simPosition.y.toStringAsFixed(3)}');
+    note(
+      'at rest: pyramid y=${pyramid.simPosition.y.toStringAsFixed(3)}, '
+      'compound L y=${compound.simPosition.y.toStringAsFixed(3)} '
+      '(${compound.getComponent<Collider>()!.handles.length} handle(s)), '
+      'two-collider L y=${twoColliders.simPosition.y.toStringAsFixed(3)}',
+    );
     expect(pyramid.simPosition.y, closeTo(0, 0.02));
     expect(compound.simPosition.y, closeTo(0.25, 0.02));
     expect(twoColliders.simPosition.y, closeTo(0.25, 0.02));
@@ -504,8 +557,10 @@ void main() {
     expect(world.interpolationAlpha, closeTo(0.5, 1e-6));
     final simY = box.simPosition.y;
     final nodeY = box.position.y;
-    note('after 2 steps + half a step left over: solver y=$simY, node (drawn) '
-        'y=$nodeY, alpha ${world.interpolationAlpha}');
+    note(
+      'after 2 steps + half a step left over: solver y=$simY, node (drawn) '
+      'y=$nodeY, alpha ${world.interpolationAlpha}',
+    );
     expect(nodeY, greaterThan(simY));
 
     // A long hitch is clamped to maxSubsteps and the rest is dropped.

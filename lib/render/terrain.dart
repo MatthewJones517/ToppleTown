@@ -22,31 +22,48 @@ const double kTerrainHalfSize = 280.0;
 
 /// Side of one terrain grid cell. The flat rectangle's edges and
 /// [kTerrainHalfSize] are multiples of it.
-const double kTerrainCell = 4.0;
+const double kTerrainCellSize = 4.0;
 
-double _smoothstep(double a, double b, double x) {
-  final t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+/// The hills around the flat part are cut into patches about this wide.
+const double _patchSize = 64.0;
+
+/// How high the rolling hills get, and how much higher still the land
+/// climbs at the horizon, in meters.
+const double _rollingHillHeight = 9.0;
+const double _rimHeight = 26.0;
+
+// 0 up to [edge0], 1 from [edge1] on, and a smooth S-curve in between.
+double _smoothstep(double edge0, double edge1, double x) {
+  final t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
   return t * t * (3.0 - 2.0 * t);
 }
 
-double _hash(int x, int z) {
-  var h = (x * 374761393 + z * 668265263) & 0x7fffffff;
-  h = ((h ^ (h >> 13)) * 1274126177) & 0x7fffffff;
-  return ((h ^ (h >> 16)) & 0xffff) / 65535.0;
+// A fixed, random-looking value from 0 to 1 for the grid point (x, z). The
+// big numbers have no meaning beyond scrambling the bits well.
+double _gridValue(int x, int z) {
+  var bits = (x * 374761393 + z * 668265263) & 0x7fffffff;
+  bits = ((bits ^ (bits >> 13)) * 1274126177) & 0x7fffffff;
+  return ((bits ^ (bits >> 16)) & 0xffff) / 65535.0;
 }
 
+// Smooth noise from 0 to 1: the values of the four grid points around
+// (x, z), blended by how close the point is to each.
 double _valueNoise(double x, double z) {
-  final xi = x.floor();
-  final zi = z.floor();
-  var fx = x - xi;
-  var fz = z - zi;
-  fx = fx * fx * (3.0 - 2.0 * fx);
-  fz = fz * fz * (3.0 - 2.0 * fz);
-  final a = _hash(xi, zi);
-  final b = _hash(xi + 1, zi);
-  final c = _hash(xi, zi + 1);
-  final d = _hash(xi + 1, zi + 1);
-  return (a + (b - a) * fx) + ((c + (d - c) * fx) - (a + (b - a) * fx)) * fz;
+  final cellX = x.floor();
+  final cellZ = z.floor();
+  // How far across its cell the point is, eased so that the noise has no
+  // crease where cells meet.
+  var acrossX = x - cellX;
+  var acrossZ = z - cellZ;
+  acrossX = acrossX * acrossX * (3.0 - 2.0 * acrossX);
+  acrossZ = acrossZ * acrossZ * (3.0 - 2.0 * acrossZ);
+  final corner = _gridValue(cellX, cellZ);
+  final cornerAlongX = _gridValue(cellX + 1, cellZ);
+  final cornerAlongZ = _gridValue(cellX, cellZ + 1);
+  final cornerAlongBoth = _gridValue(cellX + 1, cellZ + 1);
+  final lowZEdge = corner + (cornerAlongX - corner) * acrossX;
+  final highZEdge = cornerAlongZ + (cornerAlongBoth - cornerAlongZ) * acrossX;
+  return lowZEdge + (highZEdge - lowZEdge) * acrossZ;
 }
 
 /// How far ([x], [z]) lies outside the flat middle of the land; 0 inside.
@@ -60,14 +77,19 @@ double distanceOutsideFlat(double x, double z) {
 /// rolling into soft hills beyond it and rising toward the horizon so the
 /// world reads as a wide bowl.
 double terrainHeight(double x, double z) {
-  final d = distanceOutsideFlat(x, z);
-  if (d <= 0.0) return 0.0;
-  final ramp = _smoothstep(0.0, 42.0, d);
+  final distance = distanceOutsideFlat(x, z);
+  if (distance <= 0.0) return 0.0;
+  // The hills grow in over the first 42 m, so the flat part has no step at
+  // its edge.
+  final hillStrength = _smoothstep(0.0, 42.0, distance);
+  // Broad swells with smaller bumps on top.
   final rolling =
       _valueNoise(x * 0.021 + 3.7, z * 0.021 + 1.3) * 0.65 +
       _valueNoise(x * 0.052 + 9.1, z * 0.052 + 4.4) * 0.35;
-  final rim = _smoothstep(40.0, 250.0, d);
-  return ramp * (rolling * rolling * 9.0) + rim * rim * 26.0;
+  // The bowl's rim climbs from 40 m out to 250 m out.
+  final rimRise = _smoothstep(40.0, 250.0, distance);
+  return hillStrength * (rolling * rolling * _rollingHillHeight) +
+      rimRise * rimRise * _rimHeight;
 }
 
 /// Builds the land as a patchwork of grid meshes with normals from the
@@ -78,70 +100,95 @@ double terrainHeight(double x, double z) {
 /// see only while the camera is outside every mesh's bounding box: one big
 /// mesh would always contain the camera.
 List<MeshGeometry> buildTerrainPatches() {
-  List<double> cuts(double flatMin, double flatMax) {
-    final out = <double>[];
-    const patch = 64.0;
-    for (var v = -kTerrainHalfSize; v < flatMin - 1e-6; v += patch) {
-      out.add(v);
-    }
-    out
-      ..add(flatMin)
-      ..add(flatMax);
-    for (var v = flatMax + patch; v < kTerrainHalfSize - 1e-6; v += patch) {
-      out.add(v);
-    }
-    out.add(kTerrainHalfSize);
-    return out;
-  }
-
-  final xs = cuts(kFlatMinX, kFlatMaxX);
-  final zs = cuts(kFlatMinZ, kFlatMaxZ);
+  final xEdges = _patchEdges(kFlatMinX, kFlatMaxX);
+  final zEdges = _patchEdges(kFlatMinZ, kFlatMaxZ);
   return [
-    for (var j = 0; j < zs.length - 1; j++)
-      for (var i = 0; i < xs.length - 1; i++)
-        _buildPatch(xs[i], xs[i + 1], zs[j], zs[j + 1]),
+    for (var row = 0; row < zEdges.length - 1; row++)
+      for (var column = 0; column < xEdges.length - 1; column++)
+        _buildPatch(
+          xEdges[column],
+          xEdges[column + 1],
+          zEdges[row],
+          zEdges[row + 1],
+        ),
   ];
 }
 
+// Where the patches begin and end along one axis, from one edge of the land
+// to the other: a patch every [_patchSize] up to the flat part, the flat
+// part itself from [flatMin] to [flatMax], then a patch every [_patchSize]
+// again.
+List<double> _patchEdges(double flatMin, double flatMax) {
+  // The tiny margin stops rounding from adding an edge right next to the
+  // one that follows it.
+  const margin = 1e-6;
+  final edges = <double>[];
+  for (
+    var edge = -kTerrainHalfSize;
+    edge < flatMin - margin;
+    edge += _patchSize
+  ) {
+    edges.add(edge);
+  }
+  edges
+    ..add(flatMin)
+    ..add(flatMax);
+  for (
+    var edge = flatMax + _patchSize;
+    edge < kTerrainHalfSize - margin;
+    edge += _patchSize
+  ) {
+    edges.add(edge);
+  }
+  edges.add(kTerrainHalfSize);
+  return edges;
+}
+
 MeshGeometry _buildPatch(double minX, double maxX, double minZ, double maxZ) {
-  final cellsX = ((maxX - minX) / kTerrainCell).round();
-  final cellsZ = ((maxZ - minZ) / kTerrainCell).round();
-  final sideX = cellsX + 1;
-  final sideZ = cellsZ + 1;
-  final positions = Float32List(sideX * sideZ * 3);
-  final normals = Float32List(sideX * sideZ * 3);
-  for (var j = 0; j < sideZ; j++) {
-    final z = minZ + j * kTerrainCell;
-    for (var i = 0; i < sideX; i++) {
-      final x = minX + i * kTerrainCell;
-      final o = (j * sideX + i) * 3;
-      positions[o] = x;
-      positions[o + 1] = terrainHeight(x, z);
-      positions[o + 2] = z;
-      const e = 1.0;
-      final sx = terrainHeight(x + e, z) - terrainHeight(x - e, z);
-      final sz = terrainHeight(x, z + e) - terrainHeight(x, z - e);
-      final length = math.sqrt(sx * sx + 4 * e * e + sz * sz);
-      normals[o] = -sx / length;
-      normals[o + 1] = 2 * e / length;
-      normals[o + 2] = -sz / length;
+  final cellsX = ((maxX - minX) / kTerrainCellSize).round();
+  final cellsZ = ((maxZ - minZ) / kTerrainCellSize).round();
+  final verticesX = cellsX + 1;
+  final verticesZ = cellsZ + 1;
+  final positions = Float32List(verticesX * verticesZ * 3);
+  final normals = Float32List(verticesX * verticesZ * 3);
+  for (var row = 0; row < verticesZ; row++) {
+    final z = minZ + row * kTerrainCellSize;
+    for (var column = 0; column < verticesX; column++) {
+      final x = minX + column * kTerrainCellSize;
+      final offset = (row * verticesX + column) * 3;
+      positions[offset] = x;
+      positions[offset + 1] = terrainHeight(x, z);
+      positions[offset + 2] = z;
+      // The normal comes from the slope: how much the land rises between a
+      // point [reach] meters before this one and a point as far after it,
+      // along X and along Z.
+      const reach = 1.0;
+      final riseX = terrainHeight(x + reach, z) - terrainHeight(x - reach, z);
+      final riseZ = terrainHeight(x, z + reach) - terrainHeight(x, z - reach);
+      final length = math.sqrt(
+        riseX * riseX + 4 * reach * reach + riseZ * riseZ,
+      );
+      normals[offset] = -riseX / length;
+      normals[offset + 1] = 2 * reach / length;
+      normals[offset + 2] = -riseZ / length;
     }
   }
   final indices = <int>[];
-  for (var j = 0; j < cellsZ; j++) {
-    for (var i = 0; i < cellsX; i++) {
-      final a = j * sideX + i;
-      final b = a + 1;
-      final c = a + sideX;
-      final d = c + 1;
-      // Counter-clockwise seen from above.
+  for (var row = 0; row < cellsZ; row++) {
+    for (var column = 0; column < cellsX; column++) {
+      // The four vertices of this cell.
+      final corner = row * verticesX + column;
+      final cornerAlongX = corner + 1;
+      final cornerAlongZ = corner + verticesX;
+      final cornerAlongBoth = cornerAlongZ + 1;
+      // Two triangles, counter-clockwise seen from above.
       indices
-        ..add(a)
-        ..add(c)
-        ..add(b)
-        ..add(b)
-        ..add(c)
-        ..add(d);
+        ..add(corner)
+        ..add(cornerAlongZ)
+        ..add(cornerAlongX)
+        ..add(cornerAlongX)
+        ..add(cornerAlongZ)
+        ..add(cornerAlongBoth);
     }
   }
   return MeshGeometry.fromArrays(

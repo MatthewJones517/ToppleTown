@@ -10,6 +10,7 @@ Writes out/report.json, out/report.md and spectrogram PNGs. Exit code 1 if any c
 """
 import argparse
 import array
+import bisect
 import concurrent.futures
 import json
 import math
@@ -21,303 +22,424 @@ import wave
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "out")
-SPEC_DIR = os.path.join(OUT, "spectrograms")
+SPECTROGRAM_DIR = os.path.join(OUT, "spectrograms")
 
+# What every built file must be. Stated here, not imported from the synth code, so that this
+# check stays independent of it.
+SAMPLE_RATE = 44100
+SAMPLES_PER_MILLISECOND = 44.1
 
-def run(cmd, binary=False):
-    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if p.returncode != 0:
-        raise RuntimeError("command failed: %s\n%s" % (" ".join(cmd), p.stderr.decode("utf-8", "replace")))
-    return (p.stdout if binary else p.stdout.decode("utf-8", "replace")), p.stderr.decode("utf-8", "replace")
-
-
-def probe(path):
-    out, _ = run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
-                  "stream=codec_name,sample_rate,channels,sample_fmt:format=duration,format_name",
-                  "-of", "json", path])
-    j = json.loads(out)
-    s = j["streams"][0]
-    return dict(codec=s["codec_name"], sample_rate=int(s["sample_rate"]), channels=int(s["channels"]),
-                container=j["format"]["format_name"], duration=float(j["format"]["duration"]))
-
-
-def astats(path):
-    _, err = run(["ffmpeg", "-hide_banner", "-nostats", "-i", path, "-af", "astats=measure_perchannel=none",
-                  "-f", "null", "-"])
-    res = {}
-    for key, pat in (("dc", r"DC offset:\s*(-?[\d.eE+-]+)"), ("peak_db", r"Peak level dB:\s*(-?[\d.]+|-inf)"),
-                     ("rms_db", r"RMS level dB:\s*(-?[\d.]+|-inf)"), ("samples", r"Number of samples:\s*(\d+)")):
-        m = re.findall(pat, err)
-        res[key] = float(m[-1]) if m else None
-    return res
-
-
-def ebur(path, pad):
-    af = "ebur128"
-    if pad:
-        af = "adelay=400:all=1,apad=pad_dur=0.5," + af
-    _, err = run(["ffmpeg", "-hide_banner", "-nostats", "-i", path, "-af", af, "-f", "null", "-"])
-    ms = [float(v) for v in re.findall(r"\bM:\s*(-?[\d.]+)", err)]
-    summary = err[err.rfind("Summary:"):] if "Summary:" in err else ""
-    m = re.search(r"I:\s*(-?[\d.]+)\s*LUFS", summary)
-    return (float(m.group(1)) if m else None), (max(ms) if ms else None)
-
+MAX_WAV_PEAK_DBFS = -1.0
+MAX_OGG_PEAK_DBFS = -0.95
+MAX_WAV_DC_OFFSET = 0.001
+MAX_OGG_DC_OFFSET = 0.002
+# A one-shot must start and end this close to zero, in 16 bit sample values (of 32767).
+MAX_ONE_SHOT_END_VALUE = 40
+# From this length on the build normalises a sound by integrated loudness, below it by maximum
+# momentary loudness: each is compared with the same measurement by ffmpeg, within a tolerance.
+INTEGRATED_MIN_SECONDS = 1.0
+INTEGRATED_TOLERANCE_LU = 0.6
+MOMENTARY_TOLERANCE_LU = 1.6
+# ffmpeg reports no meaningful integrated loudness for a file shorter than one 400 ms window.
+FFMPEG_INTEGRATED_MIN_SECONDS = 0.4
+MAX_OGG_VS_WAV_LOUDNESS_LU = 1.0
+MAX_TARGET_MISS_LU = 0.3
+# A loop point is suspect when its step is larger than this percentage of all steps in the file.
+SEAM_OUTLIER_PERCENTILE = 99.9
 
 # one-shots that swell to their end by design (they finish on a short fade, not a decay)
-CRESCENDO = ("sling_stretch", "villager_scared_2")
-BANDS = (("sub", 0, 120), ("low", 120, 500), ("mid", 500, 2000), ("himid", 2000, 6000), ("high", 6000, 0))
+CRESCENDO_SOUNDS = ("sling_stretch", "villager_scared_2")
+MIN_TAIL_DROP_DB = 10.0
+# sounds of something being hit or pressed: they must start with a sharp transient
+SHARP_ATTACK_PREFIXES = ("impact_", "glass_", "explosion", "sling_release", "ui_click", "score_tick")
+MAX_SHARP_ATTACK_MS = 10.0
+# (name, from Hz, up to Hz); 0 means no limit on that side
+FREQUENCY_BANDS = (("sub", 0, 120), ("low", 120, 500), ("mid", 500, 2000), ("himid", 2000, 6000),
+                   ("high", 6000, 0))
 
 
-def band_shares(path):
+def run_command(command, binary=False):
+    """Run a command; returns (stdout, stderr), stdout as bytes if binary. Raises if it fails."""
+    process = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    stderr = process.stderr.decode("utf-8", "replace")
+    if process.returncode != 0:
+        raise RuntimeError("command failed: %s\n%s" % (" ".join(command), stderr))
+    return (process.stdout if binary else process.stdout.decode("utf-8", "replace")), stderr
+
+
+def probe_format(path):
+    """Codec, sample rate, channel count, container and duration of an audio file, per ffprobe."""
+    output, _ = run_command(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
+                             "stream=codec_name,sample_rate,channels,sample_fmt:format=duration,format_name",
+                             "-of", "json", path])
+    probed = json.loads(output)
+    stream = probed["streams"][0]
+    return dict(codec=stream["codec_name"], sample_rate=int(stream["sample_rate"]),
+                channels=int(stream["channels"]), container=probed["format"]["format_name"],
+                duration=float(probed["format"]["duration"]))
+
+
+def measure_levels(path):
+    """DC offset, peak and RMS level (dB) and sample count of a file, per ffmpeg's astats filter.
+    A value ffmpeg did not report is None."""
+    _, ffmpeg_log = run_command(["ffmpeg", "-hide_banner", "-nostats", "-i", path,
+                                 "-af", "astats=measure_perchannel=none", "-f", "null", "-"])
+    levels = {}
+    for key, pattern in (("dc", r"DC offset:\s*(-?[\d.eE+-]+)"),
+                         ("peak_db", r"Peak level dB:\s*(-?[\d.]+|-inf)"),
+                         ("rms_db", r"RMS level dB:\s*(-?[\d.]+|-inf)"),
+                         ("samples", r"Number of samples:\s*(\d+)")):
+        matches = re.findall(pattern, ffmpeg_log)
+        levels[key] = float(matches[-1]) if matches else None
+    return levels
+
+
+def measure_loudness(path, pad_with_silence):
+    """(integrated loudness, maximum momentary loudness) in LUFS per ffmpeg's ebur128 filter;
+    None for one it did not report. pad_with_silence puts 400 ms of silence before the sound and
+    500 ms after it."""
+    filters = "ebur128"
+    if pad_with_silence:
+        filters = "adelay=400:all=1,apad=pad_dur=0.5," + filters
+    _, ffmpeg_log = run_command(["ffmpeg", "-hide_banner", "-nostats", "-i", path, "-af", filters,
+                                 "-f", "null", "-"])
+    momentary_values = [float(value) for value in re.findall(r"\bM:\s*(-?[\d.]+)", ffmpeg_log)]
+    summary = ffmpeg_log[ffmpeg_log.rfind("Summary:"):] if "Summary:" in ffmpeg_log else ""
+    integrated = re.search(r"I:\s*(-?[\d.]+)\s*LUFS", summary)
+    return ((float(integrated.group(1)) if integrated else None),
+            (max(momentary_values) if momentary_values else None))
+
+
+def band_energy_shares(path):
     """Fraction of signal energy per band (4th order crossovers via ffmpeg), for timbre sanity checks."""
-    energy = []
-    for _, lo, hi in BANDS:
-        chain = []
-        if lo:
-            chain += ["highpass=f=%d:poles=2" % lo] * 2
-        if hi:
-            chain += ["lowpass=f=%d:poles=2" % hi] * 2
-        chain.append("astats=measure_perchannel=none")
-        _, err = run(["ffmpeg", "-hide_banner", "-nostats", "-i", path, "-af", ",".join(chain), "-f", "null", "-"])
-        m = re.findall(r"RMS level dB:\s*(-?[\d.]+|-inf)", err)
-        v = m[-1] if m else "-inf"
-        energy.append(0.0 if v == "-inf" else 10.0 ** (float(v) / 10.0))
-    total = sum(energy) or 1.0
-    return {b[0]: round(e / total, 4) for b, e in zip(BANDS, energy)}
+    band_energies = []
+    for _, low_hz, high_hz in FREQUENCY_BANDS:
+        filters = []
+        if low_hz:
+            filters += ["highpass=f=%d:poles=2" % low_hz] * 2
+        if high_hz:
+            filters += ["lowpass=f=%d:poles=2" % high_hz] * 2
+        filters.append("astats=measure_perchannel=none")
+        _, ffmpeg_log = run_command(["ffmpeg", "-hide_banner", "-nostats", "-i", path,
+                                     "-af", ",".join(filters), "-f", "null", "-"])
+        matches = re.findall(r"RMS level dB:\s*(-?[\d.]+|-inf)", ffmpeg_log)
+        rms_db = matches[-1] if matches else "-inf"
+        band_energies.append(0.0 if rms_db == "-inf" else 10.0 ** (float(rms_db) / 10.0))
+    total_energy = sum(band_energies) or 1.0
+    return {band[0]: round(energy / total_energy, 4) for band, energy in zip(FREQUENCY_BANDS, band_energies)}
 
 
-def envelope_stats(x):
+def attack_and_tail_drop(samples):
     """Attack time (ms until half of peak is first reached) and how far the last tenth of the
-    file sits below its loudest tenth."""
-    pk = max(max(x), -min(x)) or 1
-    attack = next(i for i, v in enumerate(x) if abs(v) >= 0.5 * pk) / 44.1
-    k = max(1, len(x) // 10)
+    file sits below its loudest tenth (dB)."""
+    peak = max(max(samples), -min(samples)) or 1
+    first_loud_index = next(i for i, value in enumerate(samples) if abs(value) >= 0.5 * peak)
+    attack_ms = first_loud_index / SAMPLES_PER_MILLISECOND
+    tenth_length = max(1, len(samples) // 10)
 
-    def rms_db(seg):
-        ms = sum(v * v for v in seg) / len(seg)
-        return -120.0 if ms <= 0 else 10.0 * math.log10(ms)
+    def rms_db(chunk):
+        mean_square = sum(value * value for value in chunk) / len(chunk)
+        return -120.0 if mean_square <= 0 else 10.0 * math.log10(mean_square)
 
-    tenths = [rms_db(x[i * k:(i + 1) * k]) for i in range(10)]
-    return round(attack, 2), round(max(tenths) - tenths[-1], 1)
+    tenths_db = [rms_db(samples[i * tenth_length:(i + 1) * tenth_length]) for i in range(10)]
+    return round(attack_ms, 2), round(max(tenths_db) - tenths_db[-1], 1)
 
 
 def read_wav(path):
-    with wave.open(path, "rb") as w:
-        assert w.getsampwidth() == 2
-        a = array.array("h")
-        a.frombytes(w.readframes(w.getnframes()))
+    """The samples of a 16 bit WAV file as integers (-32768..32767)."""
+    with wave.open(path, "rb") as wav_file:
+        assert wav_file.getsampwidth() == 2
+        samples = array.array("h")
+        samples.frombytes(wav_file.readframes(wav_file.getnframes()))
     if sys.byteorder != "little":
-        a.byteswap()
-    return a
+        samples.byteswap()
+    return samples
 
 
 def decode_float(path):
-    raw, _ = run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", path, "-f", "f32le",
-                  "-c:a", "pcm_f32le", "-ac", "1", "-"], binary=True)
-    a = array.array("f")
-    a.frombytes(raw)
+    """The samples of an audio file as ffmpeg decodes them (32 bit floats, mono)."""
+    raw, _ = run_command(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", path, "-f", "f32le",
+                          "-c:a", "pcm_f32le", "-ac", "1", "-"], binary=True)
+    samples = array.array("f")
+    samples.frombytes(raw)
     if sys.byteorder != "little":
-        a.byteswap()
-    return a
+        samples.byteswap()
+    return samples
 
 
-def seam(x):
-    """Loop point continuity: the wrap-around step and curvature against the file's own statistics."""
-    n = len(x)
-    scale = max(max(x), -min(x)) or 1.0
-    d1 = sorted(abs(x[i + 1] - x[i]) for i in range(n - 1))
-    d2 = sorted(abs(x[i + 1] - 2 * x[i] + x[i - 1]) for i in range(1, n - 1))
-    jump = abs(x[0] - x[-1])
-    curve = max(abs(x[1] - 2 * x[0] + x[-1]), abs(x[0] - 2 * x[-1] + x[-2]))
+def measure_loop_seam(samples):
+    """Loop point continuity: the wrap-around step and curvature against the file's own statistics.
 
-    def pct(sorted_vals, v):
-        lo, hi = 0, len(sorted_vals)
-        while lo < hi:
-            mid = (lo + hi) // 2
-            if sorted_vals[mid] < v:
-                lo = mid + 1
-            else:
-                hi = mid
-        return 100.0 * lo / len(sorted_vals)
+    The step is the jump from the last sample back to the first; the curvature is how sharply the
+    waveform bends there. Each is given as a fraction of the peak and as the percentage of
+    steps (or bends) inside the file that are smaller.
+    """
+    sample_count = len(samples)
+    peak = max(max(samples), -min(samples)) or 1.0
+    sorted_steps = sorted(abs(samples[i + 1] - samples[i]) for i in range(sample_count - 1))
+    sorted_curvatures = sorted(abs(samples[i + 1] - 2 * samples[i] + samples[i - 1])
+                               for i in range(1, sample_count - 1))
+    seam_step = abs(samples[0] - samples[-1])
+    seam_curvature = max(abs(samples[1] - 2 * samples[0] + samples[-1]),
+                         abs(samples[0] - 2 * samples[-1] + samples[-2]))
 
-    return dict(jump=jump / scale, jump_percentile=round(pct(d1, jump), 2), max_step=d1[-1] / scale,
-                median_step=d1[len(d1) // 2] / scale,
-                curve=curve / scale, curve_percentile=round(pct(d2, curve), 2), max_curve=d2[-1] / scale)
+    def percent_smaller(sorted_values, value):
+        return 100.0 * bisect.bisect_left(sorted_values, value) / len(sorted_values)
 
-
-def spectrograms(s, dur):
-    name = s["name"]
-    wav = os.path.join(OUT, s["wav"])
-    pre = []
-    if dur < 0.2:
-        pre = ["apad=pad_dur=%.3f" % (0.2 - dur)]
-    chain = ",".join(pre + ["showspectrumpic=s=900x420:legend=1:fscale=log:drange=96:win_func=hann"])
-    run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", wav, "-lavfi", chain,
-         os.path.join(SPEC_DIR, name + ".png")])
-    run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", wav, "-lavfi",
-         "showwavespic=s=900x160:colors=0x30c0ff:scale=lin", "-frames:v", "1",
-         os.path.join(SPEC_DIR, name + "_wave.png")])
-    if s["loop"]:
-        half = min(0.6, dur / 2)
-        for kind, src in (("wav", wav), ("ogg", os.path.join(OUT, s["ogg"]))):
-            chain = "atrim=start=%.4f:end=%.4f,asetpts=PTS-STARTPTS,showspectrumpic=s=900x420:legend=1:drange=96:win_func=hann" % (
-                dur - half, dur + half)
-            run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-stream_loop", "1", "-i", src,
-                 "-lavfi", chain, os.path.join(SPEC_DIR, "%s_seam_%s.png" % (name, kind))])
+    return dict(jump=seam_step / peak, jump_percentile=round(percent_smaller(sorted_steps, seam_step), 2),
+                max_step=sorted_steps[-1] / peak, median_step=sorted_steps[len(sorted_steps) // 2] / peak,
+                curve=seam_curvature / peak,
+                curve_percentile=round(percent_smaller(sorted_curvatures, seam_curvature), 2),
+                max_curve=sorted_curvatures[-1] / peak)
 
 
-def check(s, do_spec):
-    fails = []
-    warns = []
-    row = dict(name=s["name"], loop=s["loop"])
-    wav = os.path.join(OUT, s["wav"])
-    ogg = os.path.join(OUT, s["ogg"])
-    pw, po = probe(wav), probe(ogg)
-    if (pw["codec"], pw["sample_rate"], pw["channels"]) != ("pcm_s16le", 44100, 1):
-        fails.append("wav format %s" % pw)
-    if (po["codec"], po["sample_rate"], po["channels"], po["container"]) != ("vorbis", 44100, 1, "ogg"):
-        fails.append("ogg format %s" % po)
-    x = read_wav(wav)
-    dur = len(x) / 44100.0
-    lo, hi = s["spec_duration_s"]
-    if not (lo <= dur <= hi):
-        fails.append("duration %.3f outside %s" % (dur, s["spec_duration_s"]))
-    aw, ao = astats(wav), astats(ogg)
-    dec = decode_float(ogg)
-    ogg_peak = max(max(dec), -min(dec))
+def write_spectrograms(sound, duration_seconds):
+    """Write a spectrogram and a waveform picture of the sound, and for a loop a spectrogram of
+    the loop point (the file played twice, cut around the join) for both WAV and OGG."""
+    name = sound["name"]
+    wav_path = os.path.join(OUT, sound["wav"])
+    padding = []
+    if duration_seconds < 0.2:
+        padding = ["apad=pad_dur=%.3f" % (0.2 - duration_seconds)]
+    filters = ",".join(padding + ["showspectrumpic=s=900x420:legend=1:fscale=log:drange=96:win_func=hann"])
+    run_command(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", wav_path, "-lavfi", filters,
+                 os.path.join(SPECTROGRAM_DIR, name + ".png")])
+    run_command(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", wav_path, "-lavfi",
+                 "showwavespic=s=900x160:colors=0x30c0ff:scale=lin", "-frames:v", "1",
+                 os.path.join(SPECTROGRAM_DIR, name + "_wave.png")])
+    if sound["loop"]:
+        seconds_each_side = min(0.6, duration_seconds / 2)
+        for kind, path in (("wav", wav_path), ("ogg", os.path.join(OUT, sound["ogg"]))):
+            filters = ("atrim=start=%.4f:end=%.4f,asetpts=PTS-STARTPTS,"
+                       "showspectrumpic=s=900x420:legend=1:drange=96:win_func=hann" % (
+                           duration_seconds - seconds_each_side, duration_seconds + seconds_each_side))
+            run_command(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-stream_loop", "1",
+                         "-i", path, "-lavfi", filters,
+                         os.path.join(SPECTROGRAM_DIR, "%s_seam_%s.png" % (name, kind))])
+
+
+def check_sound(sound, should_write_spectrograms):
+    """Run every check on one sound of the manifest. Returns its row of the report: the
+    measurements, plus "fails" and "warnings" (lists of messages, empty when all is well)."""
+    failures = []
+    warnings = []
+    row = dict(name=sound["name"], loop=sound["loop"])
+    wav_path = os.path.join(OUT, sound["wav"])
+    ogg_path = os.path.join(OUT, sound["ogg"])
+    _check_formats(wav_path, ogg_path, failures)
+    wav_samples = read_wav(wav_path)
+    duration_seconds = len(wav_samples) / SAMPLE_RATE
+    shortest, longest = sound["spec_duration_s"]
+    if not (shortest <= duration_seconds <= longest):
+        failures.append("duration %.3f outside %s" % (duration_seconds, sound["spec_duration_s"]))
+    wav_levels, ogg_levels = measure_levels(wav_path), measure_levels(ogg_path)
+    ogg_samples = decode_float(ogg_path)
+    ogg_peak = max(max(ogg_samples), -min(ogg_samples))
     ogg_peak_db = 20 * math.log10(ogg_peak) if ogg_peak > 0 else -200.0
-    if aw["peak_db"] is None or aw["peak_db"] > -1.0:
-        fails.append("wav peak %s dBFS" % aw["peak_db"])
-    if ogg_peak_db > -0.95:
-        fails.append("ogg decoded peak %.2f dBFS" % ogg_peak_db)
-    full = sum(1 for v in x if v >= 32767 or v <= -32768)
-    if full:
-        fails.append("%d full-scale samples" % full)
-    if abs(aw["dc"]) > 0.001:
-        fails.append("wav DC offset %g" % aw["dc"])
-    if abs(ao["dc"]) > 0.002:
-        fails.append("ogg DC offset %g" % ao["dc"])
-    if len(dec) != len(x):
-        fails.append("ogg has %d samples, wav %d" % (len(dec), len(x)))
-    if not s["loop"]:
-        if abs(x[0]) > 40 or abs(x[-1]) > 40:
-            fails.append("one-shot does not start/end at silence (%d, %d)" % (x[0], x[-1]))
-    long_enough = dur >= 1.0
-    # integrated loudness is measured on the bare file (what "ffmpeg -af ebur128" reports);
-    # momentary max is measured with silence around the one-shot so short sounds fill a window
-    i_w, _ = ebur(wav, pad=False)
-    i_o, _ = ebur(ogg, pad=False)
-    _, m_w = ebur(wav, pad=not s["loop"])
-    _, m_o = ebur(ogg, pad=not s["loop"])
-    if dur < 0.4:
-        i_w = i_o = None
-    ff = i_w if long_enough else m_w
-    ff_o = i_o if long_enough else m_o
-    tol = 0.6 if long_enough else 1.6
-    if ff is None or abs(ff - s["loudness_lufs"]) > tol:
-        fails.append("ffmpeg loudness %s vs build %s" % (ff, s["loudness_lufs"]))
-    if ff_o is not None and ff is not None and abs(ff_o - ff) > 1.0:
-        warns.append("ogg loudness differs from wav by %.1f LU" % (ff_o - ff))
-    if not s["peak_limited"] and abs(s["loudness_lufs"] - s["target_lufs"]) > 0.3:
-        fails.append("missed loudness target")
-    row.update(duration=round(dur, 3), peak_db=aw["peak_db"], ogg_peak_db=round(ogg_peak_db, 2),
-               rms_db=aw["rms_db"], dc=aw["dc"], ogg_dc=ao["dc"],
-               build_lufs=s["loudness_lufs"], metric=s["loudness_metric"], target=s["target_lufs"],
-               ffmpeg_I=i_w, ffmpeg_Mmax=m_w, ffmpeg_ogg_I=i_o, ffmpeg_ogg_Mmax=m_o,
-               peak_limited=s["peak_limited"], ogg_bytes=os.path.getsize(ogg), samples=len(x))
-    bands = band_shares(wav)
-    attack_ms, tail_drop = envelope_stats(x)
-    row.update(bands=bands, attack_ms=attack_ms, tail_drop_db=tail_drop)
-    name = s["name"]
-    if not s["loop"] and tail_drop < 10.0 and name not in CRESCENDO:
-        fails.append("tail does not decay (%.1f dB)" % tail_drop)
-    if name.startswith(("impact_", "glass_", "explosion", "sling_release", "ui_click", "score_tick")) and attack_ms > 10.0:
-        fails.append("no sharp transient (attack %.1f ms)" % attack_ms)
-    if name.startswith("glass_") and bands["himid"] + bands["high"] < 0.6:
-        fails.append("glass is not bright: %s" % bands)
-    if name.startswith("impact_wood") and bands["low"] + bands["mid"] < 0.5:
-        fails.append("wood is not mid/hollow: %s" % bands)
-    if name.startswith("impact_stone") and bands["sub"] + bands["low"] + bands["mid"] < 0.7:
-        fails.append("stone is not low/dense: %s" % bands)
-    if name.startswith("impact_ground") and bands["sub"] + bands["low"] < 0.7:
-        fails.append("ground thump is not low: %s" % bands)
-    if name.startswith(("ambient", "music")) and bands["high"] > 0.05:
-        fails.append("bed too bright: %s" % bands)
-    if s["loop"]:
-        sw = seam(x)
-        so = seam(dec)
-        row["seam_wav"] = sw
-        row["seam_ogg"] = so
-        if sw["jump"] > sw["max_step"] or sw["curve"] > sw["max_curve"]:
-            fails.append("wav loop point discontinuity %s" % sw)
-        if sw["jump_percentile"] > 99.9 or sw["curve_percentile"] > 99.9:
-            fails.append("wav loop point is an outlier step %s" % sw)
-        if so["jump"] > so["max_step"] or so["curve"] > so["max_curve"]:
-            fails.append("ogg loop point discontinuity %s" % so)
-        elif so["jump_percentile"] > 99.9 or so["curve_percentile"] > 99.9:
-            warns.append("ogg loop point step is in the top 0.1%% (%s / %s)" % (so["jump_percentile"], so["curve_percentile"]))
-    if do_spec:
-        spectrograms(s, dur)
-    row["fails"] = fails
-    row["warnings"] = warns
+    _check_levels(sound, wav_samples, ogg_samples, wav_levels, ogg_levels, ogg_peak_db, failures)
+    ffmpeg_loudness = _check_loudness(sound, wav_path, ogg_path, duration_seconds, failures, warnings)
+    row.update(duration=round(duration_seconds, 3), peak_db=wav_levels["peak_db"],
+               ogg_peak_db=round(ogg_peak_db, 2), rms_db=wav_levels["rms_db"], dc=wav_levels["dc"],
+               ogg_dc=ogg_levels["dc"], build_lufs=sound["loudness_lufs"], metric=sound["loudness_metric"],
+               target=sound["target_lufs"], **ffmpeg_loudness, peak_limited=sound["peak_limited"],
+               ogg_bytes=os.path.getsize(ogg_path), samples=len(wav_samples))
+    bands = band_energy_shares(wav_path)
+    attack_ms, tail_drop_db = attack_and_tail_drop(wav_samples)
+    row.update(bands=bands, attack_ms=attack_ms, tail_drop_db=tail_drop_db)
+    _check_character(sound, bands, attack_ms, tail_drop_db, failures)
+    if sound["loop"]:
+        row["seam_wav"] = measure_loop_seam(wav_samples)
+        row["seam_ogg"] = measure_loop_seam(ogg_samples)
+        _check_loop_seams(row["seam_wav"], row["seam_ogg"], failures, warnings)
+    if should_write_spectrograms:
+        write_spectrograms(sound, duration_seconds)
+    row["fails"] = failures
+    row["warnings"] = warnings
     return row
 
 
+def _check_formats(wav_path, ogg_path, failures):
+    wav_format, ogg_format = probe_format(wav_path), probe_format(ogg_path)
+    if ((wav_format["codec"], wav_format["sample_rate"], wav_format["channels"])
+            != ("pcm_s16le", SAMPLE_RATE, 1)):
+        failures.append("wav format %s" % wav_format)
+    if ((ogg_format["codec"], ogg_format["sample_rate"], ogg_format["channels"], ogg_format["container"])
+            != ("vorbis", SAMPLE_RATE, 1, "ogg")):
+        failures.append("ogg format %s" % ogg_format)
+
+
+def _check_levels(sound, wav_samples, ogg_samples, wav_levels, ogg_levels, ogg_peak_db, failures):
+    """Peaks under their ceilings, nothing clipped, no DC offset, WAV and OGG equally long, and
+    a one-shot starting and ending at silence."""
+    if wav_levels["peak_db"] is None or wav_levels["peak_db"] > MAX_WAV_PEAK_DBFS:
+        failures.append("wav peak %s dBFS" % wav_levels["peak_db"])
+    if ogg_peak_db > MAX_OGG_PEAK_DBFS:
+        failures.append("ogg decoded peak %.2f dBFS" % ogg_peak_db)
+    full_scale_count = sum(1 for value in wav_samples if value >= 32767 or value <= -32768)
+    if full_scale_count:
+        failures.append("%d full-scale samples" % full_scale_count)
+    if abs(wav_levels["dc"]) > MAX_WAV_DC_OFFSET:
+        failures.append("wav DC offset %g" % wav_levels["dc"])
+    if abs(ogg_levels["dc"]) > MAX_OGG_DC_OFFSET:
+        failures.append("ogg DC offset %g" % ogg_levels["dc"])
+    if len(ogg_samples) != len(wav_samples):
+        failures.append("ogg has %d samples, wav %d" % (len(ogg_samples), len(wav_samples)))
+    if not sound["loop"]:
+        first, last = wav_samples[0], wav_samples[-1]
+        if abs(first) > MAX_ONE_SHOT_END_VALUE or abs(last) > MAX_ONE_SHOT_END_VALUE:
+            failures.append("one-shot does not start/end at silence (%d, %d)" % (first, last))
+
+
+def _check_loudness(sound, wav_path, ogg_path, duration_seconds, failures, warnings):
+    """Compare the loudness the build reported with ffmpeg's own measurement, and with the target.
+    Returns ffmpeg's measurements under the names they have in the report."""
+    is_measured_integrated = duration_seconds >= INTEGRATED_MIN_SECONDS
+    # integrated loudness is measured on the bare file (what "ffmpeg -af ebur128" reports);
+    # momentary max is measured with silence around the one-shot so short sounds fill a window
+    wav_integrated, _ = measure_loudness(wav_path, pad_with_silence=False)
+    ogg_integrated, _ = measure_loudness(ogg_path, pad_with_silence=False)
+    _, wav_momentary_max = measure_loudness(wav_path, pad_with_silence=not sound["loop"])
+    _, ogg_momentary_max = measure_loudness(ogg_path, pad_with_silence=not sound["loop"])
+    if duration_seconds < FFMPEG_INTEGRATED_MIN_SECONDS:
+        wav_integrated = ogg_integrated = None
+    wav_loudness = wav_integrated if is_measured_integrated else wav_momentary_max
+    ogg_loudness = ogg_integrated if is_measured_integrated else ogg_momentary_max
+    tolerance = INTEGRATED_TOLERANCE_LU if is_measured_integrated else MOMENTARY_TOLERANCE_LU
+    if wav_loudness is None or abs(wav_loudness - sound["loudness_lufs"]) > tolerance:
+        failures.append("ffmpeg loudness %s vs build %s" % (wav_loudness, sound["loudness_lufs"]))
+    if (ogg_loudness is not None and wav_loudness is not None
+            and abs(ogg_loudness - wav_loudness) > MAX_OGG_VS_WAV_LOUDNESS_LU):
+        warnings.append("ogg loudness differs from wav by %.1f LU" % (ogg_loudness - wav_loudness))
+    if not sound["peak_limited"] and abs(sound["loudness_lufs"] - sound["target_lufs"]) > MAX_TARGET_MISS_LU:
+        failures.append("missed loudness target")
+    return dict(ffmpeg_I=wav_integrated, ffmpeg_Mmax=wav_momentary_max,
+                ffmpeg_ogg_I=ogg_integrated, ffmpeg_ogg_Mmax=ogg_momentary_max)
+
+
+def _check_character(sound, bands, attack_ms, tail_drop_db, failures):
+    """Does the sound still sound like what its name says? Rough checks of its envelope and of
+    where its energy sits, which catch a generator that has gone badly wrong."""
+    name = sound["name"]
+    if not sound["loop"] and tail_drop_db < MIN_TAIL_DROP_DB and name not in CRESCENDO_SOUNDS:
+        failures.append("tail does not decay (%.1f dB)" % tail_drop_db)
+    if name.startswith(SHARP_ATTACK_PREFIXES) and attack_ms > MAX_SHARP_ATTACK_MS:
+        failures.append("no sharp transient (attack %.1f ms)" % attack_ms)
+    if name.startswith("glass_") and bands["himid"] + bands["high"] < 0.6:
+        failures.append("glass is not bright: %s" % bands)
+    if name.startswith("impact_wood") and bands["low"] + bands["mid"] < 0.5:
+        failures.append("wood is not mid/hollow: %s" % bands)
+    if name.startswith("impact_stone") and bands["sub"] + bands["low"] + bands["mid"] < 0.7:
+        failures.append("stone is not low/dense: %s" % bands)
+    if name.startswith("impact_ground") and bands["sub"] + bands["low"] < 0.7:
+        failures.append("ground thump is not low: %s" % bands)
+    if name.startswith(("ambient", "music")) and bands["high"] > 0.05:
+        failures.append("bed too bright: %s" % bands)
+
+
+def _check_loop_seams(wav_seam, ogg_seam, failures, warnings):
+    """The loop point must not stand out: a click there is heard every time the loop repeats."""
+    if _is_seam_discontinuous(wav_seam):
+        failures.append("wav loop point discontinuity %s" % wav_seam)
+    if _is_seam_an_outlier(wav_seam):
+        failures.append("wav loop point is an outlier step %s" % wav_seam)
+    if _is_seam_discontinuous(ogg_seam):
+        failures.append("ogg loop point discontinuity %s" % ogg_seam)
+    elif _is_seam_an_outlier(ogg_seam):
+        # only a warning: lossy encoding moves single samples about, also at the loop point
+        warnings.append("ogg loop point step is in the top 0.1%% (%s / %s)" % (
+            ogg_seam["jump_percentile"], ogg_seam["curve_percentile"]))
+
+
+def _is_seam_discontinuous(seam):
+    """Is the step or bend at the loop point bigger than any inside the file?"""
+    return seam["jump"] > seam["max_step"] or seam["curve"] > seam["max_curve"]
+
+
+def _is_seam_an_outlier(seam):
+    return (seam["jump_percentile"] > SEAM_OUTLIER_PERCENTILE
+            or seam["curve_percentile"] > SEAM_OUTLIER_PERCENTILE)
+
+
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--only")
-    ap.add_argument("--no-spectrograms", action="store_true")
-    args = ap.parse_args()
-    with open(os.path.join(OUT, "manifest.json"), encoding="utf-8") as f:
-        manifest = json.load(f)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--only")
+    parser.add_argument("--no-spectrograms", action="store_true")
+    args = parser.parse_args()
+    with open(os.path.join(OUT, "manifest.json"), encoding="utf-8") as manifest_file:
+        manifest = json.load(manifest_file)
     sounds = manifest["sounds"]
     if args.only:
-        want = set(args.only.split(","))
-        sounds = [s for s in sounds if s["name"] in want]
-    os.makedirs(SPEC_DIR, exist_ok=True)
+        wanted_names = set(args.only.split(","))
+        sounds = [sound for sound in sounds if sound["name"] in wanted_names]
+    os.makedirs(SPECTROGRAM_DIR, exist_ok=True)
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(2, (os.cpu_count() or 4) - 1)) as pool:
-        rows = list(pool.map(lambda s: check(s, not args.no_spectrograms), sounds))
-    lines = ["| file | dur s | peak dBFS | ogg peak | loudness LUFS | metric | ffmpeg I | ffmpeg Mmax | RMS dB | DC | ogg KB | status |",
-             "|---|---|---|---|---|---|---|---|---|---|---|---|"]
-    bad = 0
-    for r in rows:
-        status = "ok" if not r["fails"] else "FAIL: " + "; ".join(r["fails"])
-        if r["warnings"]:
-            status += " (warn: %s)" % "; ".join(r["warnings"])
-        bad += bool(r["fails"])
-        lines.append("| %s | %.3f | %.2f | %.2f | %.1f | %s | %s | %s | %.1f | %.5f | %.1f | %s |" % (
-            r["name"], r["duration"], r["peak_db"], r["ogg_peak_db"], r["build_lufs"],
-            "I" if r["metric"] == "integrated" else "Mmax", r["ffmpeg_I"], r["ffmpeg_Mmax"],
-            r["rms_db"], r["dc"], r["ogg_bytes"] / 1024.0, status))
-    total = sum(r["ogg_bytes"] for r in rows)
+        rows = list(pool.map(lambda sound: check_sound(sound, not args.no_spectrograms), sounds))
+    failed_count = sum(bool(row["fails"]) for row in rows)
+    total_ogg_bytes = sum(row["ogg_bytes"] for row in rows)
+    lines = _levels_table(rows)
     lines.append("")
-    lines.append("Total OGG size: %.1f KB in %d files. Failures: %d" % (total / 1024.0, len(rows), bad))
-    for r in rows:
-        if r["loop"]:
-            lines.append("")
-            lines.append("Loop %s seam (fractions of peak): wav jump %.5f (percentile %.1f, max step %.5f), curvature %.5f (percentile %.1f, max %.5f); "
-                         "ogg jump %.5f (percentile %.1f, max step %.5f), curvature %.5f (percentile %.1f, max %.5f)" % (
-                             r["name"], r["seam_wav"]["jump"], r["seam_wav"]["jump_percentile"], r["seam_wav"]["max_step"],
-                             r["seam_wav"]["curve"], r["seam_wav"]["curve_percentile"], r["seam_wav"]["max_curve"],
-                             r["seam_ogg"]["jump"], r["seam_ogg"]["jump_percentile"], r["seam_ogg"]["max_step"],
-                             r["seam_ogg"]["curve"], r["seam_ogg"]["curve_percentile"], r["seam_ogg"]["max_curve"]))
+    lines.append("Total OGG size: %.1f KB in %d files. Failures: %d" % (
+        total_ogg_bytes / 1024.0, len(rows), failed_count))
+    lines += _loop_seam_lines(rows)
     lines.append("")
-    lines.append("| file | attack ms | tail drop dB | sub <120 | low 120-500 | mid 500-2k | himid 2-6k | high >6k |")
-    lines.append("|---|---|---|---|---|---|---|---|")
-    for r in rows:
-        b = r["bands"]
-        lines.append("| %s | %.1f | %.1f | %.0f%% | %.0f%% | %.0f%% | %.0f%% | %.0f%% |" % (
-            r["name"], r["attack_ms"], r["tail_drop_db"], 100 * b["sub"], 100 * b["low"], 100 * b["mid"],
-            100 * b["himid"], 100 * b["high"]))
-    text = "\n".join(lines)
-    print(text)
+    lines += _character_table(rows)
+    report_text = "\n".join(lines)
+    print(report_text)
     if not args.only:
-        with open(os.path.join(OUT, "report.json"), "w", encoding="utf-8", newline="\n") as f:
-            json.dump(dict(total_ogg_bytes=total, failures=bad, rows=rows), f, indent=2)
-            f.write("\n")
-        with open(os.path.join(OUT, "report.md"), "w", encoding="utf-8", newline="\n") as f:
-            f.write(text + "\n")
-    sys.exit(1 if bad else 0)
+        with open(os.path.join(OUT, "report.json"), "w", encoding="utf-8", newline="\n") as report_file:
+            json.dump(dict(total_ogg_bytes=total_ogg_bytes, failures=failed_count, rows=rows), report_file,
+                      indent=2)
+            report_file.write("\n")
+        with open(os.path.join(OUT, "report.md"), "w", encoding="utf-8", newline="\n") as report_file:
+            report_file.write(report_text + "\n")
+    sys.exit(1 if failed_count else 0)
+
+
+def _levels_table(rows):
+    """Markdown table of each sound's levels and loudness, with its check status."""
+    lines = ["| file | dur s | peak dBFS | ogg peak | loudness LUFS | metric | ffmpeg I | ffmpeg Mmax | RMS dB | DC "
+             "| ogg KB | status |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for row in rows:
+        status = "ok" if not row["fails"] else "FAIL: " + "; ".join(row["fails"])
+        if row["warnings"]:
+            status += " (warn: %s)" % "; ".join(row["warnings"])
+        lines.append("| %s | %.3f | %.2f | %.2f | %.1f | %s | %s | %s | %.1f | %.5f | %.1f | %s |" % (
+            row["name"], row["duration"], row["peak_db"], row["ogg_peak_db"], row["build_lufs"],
+            "I" if row["metric"] == "integrated" else "Mmax", row["ffmpeg_I"], row["ffmpeg_Mmax"],
+            row["rms_db"], row["dc"], row["ogg_bytes"] / 1024.0, status))
+    return lines
+
+
+def _loop_seam_lines(rows):
+    """For each loop, a blank line and a line with its loop point measurements."""
+    lines = []
+    for row in rows:
+        if not row["loop"]:
+            continue
+        wav_seam, ogg_seam = row["seam_wav"], row["seam_ogg"]
+        lines.append("")
+        lines.append("Loop %s seam (fractions of peak): "
+                     "wav jump %.5f (percentile %.1f, max step %.5f), curvature %.5f (percentile %.1f, max %.5f); "
+                     "ogg jump %.5f (percentile %.1f, max step %.5f), curvature %.5f (percentile %.1f, max %.5f)" % (
+                         row["name"],
+                         wav_seam["jump"], wav_seam["jump_percentile"], wav_seam["max_step"],
+                         wav_seam["curve"], wav_seam["curve_percentile"], wav_seam["max_curve"],
+                         ogg_seam["jump"], ogg_seam["jump_percentile"], ogg_seam["max_step"],
+                         ogg_seam["curve"], ogg_seam["curve_percentile"], ogg_seam["max_curve"]))
+    return lines
+
+
+def _character_table(rows):
+    """Markdown table of each sound's attack, tail and share of energy per frequency band."""
+    lines = ["| file | attack ms | tail drop dB | sub <120 | low 120-500 | mid 500-2k | himid 2-6k | high >6k |",
+             "|---|---|---|---|---|---|---|---|"]
+    for row in rows:
+        bands = row["bands"]
+        lines.append("| %s | %.1f | %.1f | %.0f%% | %.0f%% | %.0f%% | %.0f%% | %.0f%% |" % (
+            row["name"], row["attack_ms"], row["tail_drop_db"], 100 * bands["sub"], 100 * bands["low"],
+            100 * bands["mid"], 100 * bands["himid"], 100 * bands["high"]))
+    return lines
 
 
 if __name__ == "__main__":

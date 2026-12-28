@@ -10,10 +10,13 @@ typedef KitLoader = Future<Node> Function();
 
 /// Every model of the art kit, by asset id.
 final Map<String, KitLoader> kitLoaders = {
-  'block_wood_plank_long': () => loadScene('assets/models/block_wood_plank_long.glb'),
-  'block_wood_plank_short': () => loadScene('assets/models/block_wood_plank_short.glb'),
+  'block_wood_plank_long': () =>
+      loadScene('assets/models/block_wood_plank_long.glb'),
+  'block_wood_plank_short': () =>
+      loadScene('assets/models/block_wood_plank_short.glb'),
   'block_wood_post': () => loadScene('assets/models/block_wood_post.glb'),
-  'block_wood_post_short': () => loadScene('assets/models/block_wood_post_short.glb'),
+  'block_wood_post_short': () =>
+      loadScene('assets/models/block_wood_post_short.glb'),
   'block_wood_cube': () => loadScene('assets/models/block_wood_cube.glb'),
   'block_stone_block': () => loadScene('assets/models/block_stone_block.glb'),
   'block_stone_cube': () => loadScene('assets/models/block_stone_cube.glb'),

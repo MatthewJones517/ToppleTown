@@ -11,7 +11,8 @@ import 'package:vector_math/vector_math.dart' as vm;
 
 import '../support/level_runner.dart';
 
-LevelSpec tiny(
+/// A level of just these blocks and villagers, in front of the slingshot.
+LevelSpec tinyLevel(
   List<BlockSpec> blocks,
   List<VillagerSpec> villagers, {
   int maxShots = 3,
@@ -32,7 +33,7 @@ VillagerSpec villagerAt(double x, double y, double z) =>
 /// A villager far off to the side, so a level is not won by accident.
 VillagerSpec bystander() => villagerAt(9, 0.45, -32);
 
-int sum(LevelResult result) =>
+int breakdownTotal(LevelResult result) =>
     result.breakdown.fold(0, (total, line) => total + line.points);
 
 /// How fast [rock] is going over the ground. Nothing but gravity acts on a
@@ -43,8 +44,12 @@ double groundSpeed(SimRock rock) {
   return vm.Vector2(velocity.x, velocity.z).length;
 }
 
-/// Steps [runner] after a release until [look] says stop. [look] is asked
-/// after every step, with the number of steps since the release.
+/// A rock in flight has touched something when its ground speed changes by
+/// more than this from one step to the next (see [groundSpeed]).
+const double contactSpeedChange = 1e-3;
+
+/// Steps [runner] after a release until [shouldStop] says so. [shouldStop]
+/// is asked after every step, with the number of steps since the release.
 ///
 /// Frames start at the release, so with two steps to a frame the odd steps
 /// open a frame and the even ones close it. [oneStepFrameFirst] plays the
@@ -52,34 +57,39 @@ double groundSpeed(SimRock rock) {
 /// to a frame it changes nothing.
 Future<void> watchFlight(
   LevelRunner runner,
-  bool Function(int steps) look, {
+  bool Function(int steps) shouldStop, {
   required bool oneStepFrameFirst,
 }) async {
+  // Five seconds of steps, in case the flight never gets there.
+  const maxSteps = 600;
   var steps = 0;
   if (oneStepFrameFirst) {
     await runner.step();
     steps = 1;
   }
-  await runner.runUntil(() => look(steps++) || steps > 600);
+  await runner.runUntil(() => shouldStop(steps++) || steps > maxSteps);
 }
 
 /// What became of a rock thrown at a pane of glass.
 typedef Smash = ({
   /// The step, counted from the release, in which the rock met the pane.
-  int contact,
+  int contactStep,
 
   /// The rock's ground speed until then.
-  double before,
+  double speedBefore,
 
   /// Its ground speed, and whether the rules knew of the hit, at the first
   /// look that found the pane gone.
-  double after,
+  double speedAfter,
   bool hasHit,
   bool broke,
 
-  /// Where the rock was twelve steps after it met the pane.
-  vm.Vector3 later,
+  /// Where the rock was [stepsWatchedAfterContact] steps after it met the
+  /// pane.
+  vm.Vector3 positionLater,
 });
+
+const int stepsWatchedAfterContact = 12;
 
 /// Throws a rock at a lone glass pane standing at z = -20.
 Future<Smash> throwAtPane(
@@ -89,54 +99,57 @@ Future<Smash> throwAtPane(
   bool oneStepFrameFirst = false,
 }) async {
   final runner = await LevelRunner.load(
-    tiny([BlockSpec.at(BlockKind.glassPanel, 0, 0.8, -20)], [bystander()]),
+    tinyLevel([BlockSpec.at(BlockKind.glassPanel, 0, 0.8, -20)], [bystander()]),
     stepsPerFrame: stepsPerFrame,
   );
   expect(runner.sim.fire(from, velocity), isTrue);
   final rock = runner.sim.rock!;
   final pane = runner.sim.blocks.single;
-  var before = groundSpeed(rock);
-  var contact = -1;
-  var after = double.nan;
+  var speedBefore = groundSpeed(rock);
+  // -1 and NaN until the contact and the smash have been seen.
+  var contactStep = -1;
+  var speedAfter = double.nan;
   var hasHit = false;
-  vm.Vector3? later;
+  vm.Vector3? positionLater;
   await watchFlight(runner, (steps) {
     final speed = groundSpeed(rock);
-    if (contact < 0) {
-      if ((speed - before).abs() > 1e-3) {
-        contact = steps;
+    if (contactStep < 0) {
+      if ((speed - speedBefore).abs() > contactSpeedChange) {
+        contactStep = steps;
       } else {
-        before = speed;
+        speedBefore = speed;
       }
     }
-    if (after.isNaN && !pane.alive) {
-      after = speed;
+    if (speedAfter.isNaN && !pane.alive) {
+      speedAfter = speed;
       hasHit = rock.hasHit;
     }
-    if (contact >= 0 && steps == contact + 12) later = rock.position;
-    return later != null;
+    if (contactStep >= 0 && steps == contactStep + stepsWatchedAfterContact) {
+      positionLater = rock.position;
+    }
+    return positionLater != null;
   }, oneStepFrameFirst: oneStepFrameFirst);
   final broke = !pane.alive;
   runner.dispose();
-  expect(later, isNotNull, reason: 'the rock never met the pane');
+  expect(positionLater, isNotNull, reason: 'the rock never met the pane');
   return (
-    contact: contact,
-    before: before,
-    after: after,
+    contactStep: contactStep,
+    speedBefore: speedBefore,
+    speedAfter: speedAfter,
     hasHit: hasHit,
     broke: broke,
-    later: later!,
+    positionLater: positionLater!,
   );
 }
 
 /// Fires at a lone villager and says in which step the rock met it and what
 /// the knock-out was put down to.
-Future<({int contact, KoCause? cause, bool hasHit})> hitVillager({
+Future<({int contactStep, KnockoutCause? cause, bool hasHit})> hitVillager({
   required int stepsPerFrame,
   bool oneStepFrameFirst = false,
 }) async {
   final runner = await LevelRunner.load(
-    tiny([], [villagerAt(0, 0.45, -20)]),
+    tinyLevel([], [villagerAt(0, 0.45, -20)]),
     stepsPerFrame: stepsPerFrame,
   );
   final aim = Sling.aimAt(vm.Vector3(0, 0.45, -20), pitchDeg: 12)!;
@@ -149,19 +162,20 @@ Future<({int contact, KoCause? cause, bool hasHit})> hitVillager({
     isTrue,
   );
   final rock = runner.sim.rock!;
-  final before = groundSpeed(rock);
-  var contact = -1;
+  final speedBefore = groundSpeed(rock);
+  var contactStep = -1;
   await watchFlight(runner, (steps) {
-    if (contact < 0 && (groundSpeed(rock) - before).abs() > 1e-3) {
-      contact = steps;
+    final speedChange = (groundSpeed(rock) - speedBefore).abs();
+    if (contactStep < 0 && speedChange > contactSpeedChange) {
+      contactStep = steps;
     }
     // One step past the contact, so that a frame the contact opened is over
     // and the rules have heard everything.
-    return contact >= 0 && steps > contact;
+    return contactStep >= 0 && steps > contactStep;
   }, oneStepFrameFirst: oneStepFrameFirst);
   final knockouts = runner.sim.knockouts;
   final result = (
-    contact: contact,
+    contactStep: contactStep,
     cause: knockouts.isEmpty ? null : knockouts.single.cause,
     hasHit: rock.hasHit,
   );
@@ -175,7 +189,7 @@ void main() {
       test('${level.id} stands still and hurts nobody', () async {
         final runner = await LevelRunner.load(level);
         final report = await runner.checkStability();
-        expect(report.stable, isTrue, reason: '$report');
+        expect(report.isStable, isTrue, reason: '$report');
         expect(report.knockouts, isEmpty);
         expect(runner.sim.phase, SimPhase.ready);
         expect(runner.sim.villagersRemaining, level.villagers.length);
@@ -187,7 +201,7 @@ void main() {
       // A stone block and a glass cube start in mid-air above a villager and
       // a pane: before the first rock that is scenery, not damage.
       final runner = await LevelRunner.load(
-        tiny(
+        tinyLevel(
           [
             BlockSpec.at(BlockKind.stoneBlock, 0, 2.5, -20),
             BlockSpec.at(BlockKind.glassCube, 3, 3.0, -20),
@@ -205,46 +219,51 @@ void main() {
   });
 
   test('a direct rock hit knocks a villager out', () async {
-    final runner = await LevelRunner.load(tiny([], [villagerAt(0, 0.45, -20)]));
-    final shot = await runner.fireAt(vm.Vector3(0, 0.45, -20), pitch: 12);
+    final runner = await LevelRunner.load(
+      tinyLevel([], [villagerAt(0, 0.45, -20)]),
+    );
+    final shot = await runner.fireAt(vm.Vector3(0, 0.45, -20), pitchDeg: 12);
     expect(shot.knockouts, hasLength(1));
-    expect(shot.knockouts.single.cause, KoCause.rock);
+    expect(shot.knockouts.single.cause, KnockoutCause.rock);
     expect(shot.knockouts.single.shot, 1);
     expect(shot.won, isTrue);
     expect(runner.events.whereType<VillagerKnockedOut>(), hasLength(1));
     final event = runner.events.whereType<VillagerKnockedOut>().single;
-    expect(event.points, Scoring.villager);
+    expect(event.points, Scoring.villagerKnockedOut);
     expect(event.remaining, 0);
     runner.dispose();
   });
 
   test('a direct rock hit is put down to the rock, '
       'whichever step of a frame it lands in', () async {
-    final one = await hitVillager(stepsPerFrame: 1);
-    final opens = await hitVillager(
+    // The flight is the same in every run up to the villager, so the run
+    // of one-step frames says which step the rock lands in, and from that
+    // which runs put that step first in its frame and which last.
+    final oneStepFrames = await hitVillager(stepsPerFrame: 1);
+    final hitOpensFrame = await hitVillager(
       stepsPerFrame: 2,
-      oneStepFrameFirst: one.contact.isEven,
+      oneStepFrameFirst: oneStepFrames.contactStep.isEven,
     );
-    final closes = await hitVillager(
+    final hitClosesFrame = await hitVillager(
       stepsPerFrame: 2,
-      oneStepFrameFirst: one.contact.isOdd,
+      oneStepFrameFirst: oneStepFrames.contactStep.isOdd,
     );
     final cases = {
-      'one step to a frame': one,
-      'two steps, the hit opens a frame': opens,
-      'two steps, the hit closes a frame': closes,
+      'one step to a frame': oneStepFrames,
+      'two steps, the hit opens a frame': hitOpensFrame,
+      'two steps, the hit closes a frame': hitClosesFrame,
     };
-    for (final MapEntry(key: frames, value: hit) in cases.entries) {
-      expect(hit.contact, one.contact, reason: frames);
-      expect(hit.cause, KoCause.rock, reason: frames);
-      expect(hit.hasHit, isTrue, reason: frames);
+    for (final MapEntry(key: framing, value: hit) in cases.entries) {
+      expect(hit.contactStep, oneStepFrames.contactStep, reason: framing);
+      expect(hit.cause, KnockoutCause.rock, reason: framing);
+      expect(hit.hasHit, isTrue, reason: framing);
     }
   });
 
   test('a fall knocks a villager out', () async {
     // A villager on a plank on a single post; the rock takes the post.
     final runner = await LevelRunner.load(
-      tiny(
+      tinyLevel(
         [
           BlockSpec.at(BlockKind.woodPost, 0, 0.8, -20),
           BlockSpec.at(BlockKind.woodPlankShort, 0, 1.7, -20),
@@ -253,10 +272,10 @@ void main() {
       ),
     );
     final stability = await runner.checkStability();
-    expect(stability.stable, isTrue, reason: '$stability');
-    final shot = await runner.fireAt(vm.Vector3(0, 0.7, -20), pitch: 8);
+    expect(stability.isStable, isTrue, reason: '$stability');
+    final shot = await runner.fireAt(vm.Vector3(0, 0.7, -20), pitchDeg: 8);
     expect(shot.knockouts, hasLength(1), reason: '$shot');
-    expect(shot.knockouts.single.cause, isNot(KoCause.rock));
+    expect(shot.knockouts.single.cause, isNot(KnockoutCause.rock));
     expect(shot.won, isTrue);
     runner.dispose();
   });
@@ -265,7 +284,7 @@ void main() {
     // A villager under a stone slab held up by two posts; the rock takes a
     // post and the slab comes down.
     final runner = await LevelRunner.load(
-      tiny(
+      tinyLevel(
         [
           BlockSpec.at(BlockKind.woodPost, -1.0, 0.8, -20),
           BlockSpec.at(BlockKind.woodPost, 1.0, 0.8, -20),
@@ -275,12 +294,17 @@ void main() {
       ),
     );
     final stability = await runner.checkStability();
-    expect(stability.stable, isTrue, reason: '$stability');
-    final shot = await runner.fireAt(vm.Vector3(-1.0, 0.5, -20), pitch: 8);
+    expect(stability.isStable, isTrue, reason: '$stability');
+    final shot = await runner.fireAt(vm.Vector3(-1.0, 0.5, -20), pitchDeg: 8);
     expect(shot.knockouts, hasLength(1), reason: '$shot');
     expect(
       shot.knockouts.single.cause,
-      anyOf(KoCause.crushed, KoCause.impact, KoCause.jolt, KoCause.tipped),
+      anyOf(
+        KnockoutCause.crushed,
+        KnockoutCause.impact,
+        KnockoutCause.jolt,
+        KnockoutCause.tipped,
+      ),
     );
     runner.dispose();
   });
@@ -288,7 +312,9 @@ void main() {
   test('a villager left lying over is knocked out', () async {
     // A long plank swung into a villager at walking pace: too soft for the
     // impact rules, enough to bowl it over.
-    final runner = await LevelRunner.load(tiny([], [villagerAt(0, 0.45, -20)]));
+    final runner = await LevelRunner.load(
+      tinyLevel([], [villagerAt(0, 0.45, -20)]),
+    );
     runner.sim.arm();
     final villager = runner.sim.villagers.single;
     villager.body.applyImpulse(
@@ -297,12 +323,14 @@ void main() {
     );
     await runner.advance(3);
     expect(runner.sim.knockouts, hasLength(1));
-    expect(runner.sim.knockouts.single.cause, KoCause.tipped);
+    expect(runner.sim.knockouts.single.cause, KnockoutCause.tipped);
     runner.dispose();
   });
 
   test('a nudge does not knock a villager out', () async {
-    final runner = await LevelRunner.load(tiny([], [villagerAt(0, 0.45, -20)]));
+    final runner = await LevelRunner.load(
+      tinyLevel([], [villagerAt(0, 0.45, -20)]),
+    );
     runner.sim.arm();
     final villager = runner.sim.villagers.single;
     villager.body.applyImpulse(
@@ -317,9 +345,12 @@ void main() {
 
   test('glass breaks, scores and lets the rock through', () async {
     final runner = await LevelRunner.load(
-      tiny([BlockSpec.at(BlockKind.glassPanel, 0, 0.8, -20)], [bystander()]),
+      tinyLevel(
+        [BlockSpec.at(BlockKind.glassPanel, 0, 0.8, -20)],
+        [bystander()],
+      ),
     );
-    final shot = await runner.fireAt(vm.Vector3(0, 0.8, -20), pitch: 10);
+    final shot = await runner.fireAt(vm.Vector3(0, 0.8, -20), pitchDeg: 10);
     expect(shot.blocksBroken, 1);
     expect(runner.sim.glassBroken, 1);
     expect(runner.sim.score, Scoring.glassBroken);
@@ -336,7 +367,8 @@ void main() {
     final aim = Sling.aimAt(vm.Vector3(0, 0.8, -20), pitchDeg: 10)!;
     const tossSpeed = 7.0;
     // Each throw: where from, how fast, and how far the rock may be from
-    // where it is with one step to a frame, twelve steps on.
+    // where it is with one step to a frame, [stepsWatchedAfterContact]
+    // steps on.
     final throws = {
       // The pane leaps away, which is enough to shatter it by itself. The
       // rules see that before the next step whatever the frame, so the
@@ -363,44 +395,52 @@ void main() {
     // seven tenths).
     const tolerance = 1e-3;
 
-    for (final MapEntry(key: name, value: (from, velocity, drift))
+    for (final MapEntry(key: name, value: (from, velocity, allowedDrift))
         in throws.entries) {
       test(name, () async {
         // The flight is the same in every run up to the pane, so the run of
         // one-step frames says which step the rock lands in, and from that
         // which runs put that step first in its frame and which last.
-        final one = await throwAtPane(from, velocity, stepsPerFrame: 1);
-        final opens = await throwAtPane(
+        final oneStepFrames = await throwAtPane(
           from,
           velocity,
-          stepsPerFrame: 2,
-          oneStepFrameFirst: one.contact.isEven,
+          stepsPerFrame: 1,
         );
-        final closes = await throwAtPane(
+        final hitOpensFrame = await throwAtPane(
           from,
           velocity,
           stepsPerFrame: 2,
-          oneStepFrameFirst: one.contact.isOdd,
+          oneStepFrameFirst: oneStepFrames.contactStep.isEven,
+        );
+        final hitClosesFrame = await throwAtPane(
+          from,
+          velocity,
+          stepsPerFrame: 2,
+          oneStepFrameFirst: oneStepFrames.contactStep.isOdd,
         );
         final cases = {
-          'one step to a frame': one,
-          'two steps, the hit opens a frame': opens,
-          'two steps, the hit closes a frame': closes,
+          'one step to a frame': oneStepFrames,
+          'two steps, the hit opens a frame': hitOpensFrame,
+          'two steps, the hit closes a frame': hitClosesFrame,
         };
-        for (final MapEntry(key: frames, value: smash) in cases.entries) {
-          expect(smash.contact, one.contact, reason: frames);
-          expect(smash.broke, isTrue, reason: frames);
-          expect(smash.hasHit, isTrue, reason: frames);
+        for (final MapEntry(key: framing, value: smash) in cases.entries) {
+          expect(smash.contactStep, oneStepFrames.contactStep, reason: framing);
+          expect(smash.broke, isTrue, reason: framing);
+          expect(smash.hasHit, isTrue, reason: framing);
           expect(
-            smash.after,
-            closeTo(Tuning.rockThroughGlassKeep * smash.before, tolerance),
-            reason: frames,
+            smash.speedAfter,
+            closeTo(Tuning.rockThroughGlassKeep * smash.speedBefore, tolerance),
+            reason: framing,
           );
-          expect(smash.after, closeTo(one.after, tolerance), reason: frames);
           expect(
-            smash.later.distanceTo(one.later),
-            lessThan(drift),
-            reason: frames,
+            smash.speedAfter,
+            closeTo(oneStepFrames.speedAfter, tolerance),
+            reason: framing,
+          );
+          expect(
+            smash.positionLater.distanceTo(oneStepFrames.positionLater),
+            lessThan(allowedDrift),
+            reason: framing,
           );
         }
       });
@@ -409,12 +449,12 @@ void main() {
 
   test('TNT explodes, chains and knocks out villagers nearby', () async {
     final runner = await LevelRunner.load(Levels.testTnt());
-    final shot = await runner.fireAt(vm.Vector3(-0.9, 0.3, -22), pitch: 10);
+    final shot = await runner.fireAt(vm.Vector3(-0.9, 0.3, -22), pitchDeg: 10);
     expect(runner.sim.tntDetonated, 2, reason: '$shot');
     expect(shot.knockouts.length, greaterThanOrEqualTo(2));
     expect(
       runner.events.whereType<BlockDestroyed>().where(
-        (e) => e.material == BlockMaterial.tnt,
+        (event) => event.material == BlockMaterial.tnt,
       ),
       hasLength(2),
     );
@@ -425,19 +465,19 @@ void main() {
     test(
       'a miss comes back to ready, and running out of rocks loses',
       () async {
-        final spec = tiny([], [bystander()], maxShots: 2);
+        final spec = tinyLevel([], [bystander()], maxShots: 2);
         final runner = await LevelRunner.load(spec);
         expect(runner.sim.phase, SimPhase.ready);
 
-        final first = await runner.fire(yaw: -25, pitch: 15, power: 0.5);
-        expect(first.fired, isTrue);
+        final first = await runner.fire(yawDeg: -25, pitchDeg: 15, power: 0.5);
+        expect(first.wasFired, isTrue);
         expect(first.knockouts, isEmpty);
         expect(first.phase, SimPhase.ready);
-        expect(first.timeToRest, lessThan(8));
+        expect(first.secondsToRest, lessThan(8));
         expect(runner.sim.shotsUsed, 1);
         expect(runner.sim.result, isNull);
 
-        final second = await runner.fire(yaw: -25, pitch: 15, power: 0.5);
+        final second = await runner.fire(yawDeg: -25, pitchDeg: 15, power: 0.5);
         expect(second.lost, isTrue);
         final result = second.result!;
         expect(result.cleared, isFalse);
@@ -447,19 +487,19 @@ void main() {
         expect(result.villagersDown, 0);
         expect(result.villagersTotal, 1);
         expect(result.score, 0);
-        expect(sum(result), result.score);
+        expect(breakdownTotal(result), result.score);
 
-        final third = await runner.fire(yaw: 0, pitch: 15, power: 0.5);
-        expect(third.fired, isFalse);
+        final third = await runner.fire(yawDeg: 0, pitchDeg: 15, power: 0.5);
+        expect(third.wasFired, isFalse);
         expect(runner.sim.shotsUsed, 2);
         runner.dispose();
       },
     );
 
     test('the level is won as soon as the last villager is out', () async {
-      final spec = tiny([], [villagerAt(0, 0.45, -20)], maxShots: 4);
+      final spec = tinyLevel([], [villagerAt(0, 0.45, -20)], maxShots: 4);
       final runner = await LevelRunner.load(spec);
-      final shot = await runner.fireAt(vm.Vector3(0, 0.45, -20), pitch: 12);
+      final shot = await runner.fireAt(vm.Vector3(0, 0.45, -20), pitchDeg: 12);
       expect(shot.won, isTrue);
       final result = shot.result!;
       expect(result.cleared, isTrue);
@@ -467,18 +507,18 @@ void main() {
       expect(result.shotsUsed, 1);
       expect(
         result.score,
-        Scoring.villager + Scoring.clearBonus(spec, shotsUsed: 1),
+        Scoring.villagerKnockedOut + Scoring.clearBonus(spec, shotsUsed: 1),
       );
       expect(
         result.score,
-        Scoring.villager +
+        Scoring.villagerKnockedOut +
             Scoring.levelClear +
             3 * Scoring.unusedShot +
             Scoring.holeInOne,
       );
-      expect(sum(result), result.score);
+      expect(breakdownTotal(result), result.score);
       // Won well before the usual settle would have ended.
-      expect(shot.timeToRest, lessThan(3));
+      expect(shot.secondsToRest, lessThan(3));
       runner.dispose();
     });
 
@@ -486,9 +526,9 @@ void main() {
       // The third rock of this run wins the level while the stone slab it
       // toppled is still on its way down onto the glass.
       final runner = await LevelRunner.load(Levels.testMeadow());
-      await runner.fire(yaw: 0, pitch: 14, power: 0.6);
-      await runner.fire(yaw: 11, pitch: 14, power: 0.6);
-      final last = await runner.fire(yaw: -12, pitch: 14, power: 0.55);
+      await runner.fire(yawDeg: 0, pitchDeg: 14, power: 0.6);
+      await runner.fire(yawDeg: 11, pitchDeg: 14, power: 0.6);
+      final last = await runner.fire(yawDeg: -12, pitchDeg: 14, power: 0.55);
       expect(last.won, isTrue, reason: '$last');
       final sim = runner.sim;
       final result = sim.result!;
@@ -499,7 +539,7 @@ void main() {
       expect(sim.score, score);
       expect(runner.events.length, events);
       expect(sim.result, same(result));
-      expect(sum(result), result.score);
+      expect(breakdownTotal(result), result.score);
       expect(
         result.score,
         score + Scoring.clearBonus(sim.level!, shotsUsed: 3),
@@ -508,7 +548,7 @@ void main() {
     });
 
     test('survivors look scared only while the rock is in flight', () async {
-      final runner = await LevelRunner.load(tiny([], [bystander()]));
+      final runner = await LevelRunner.load(tinyLevel([], [bystander()]));
       final villager = runner.sim.villagers.single;
       expect(villager.face, VillagerFace.idle);
       const aim = SlingAim(yawDeg: -20, pitchDeg: 15, power: 0.5);
@@ -525,8 +565,8 @@ void main() {
     });
 
     test('a spent rock is removed', () async {
-      final runner = await LevelRunner.load(tiny([], [bystander()]));
-      await runner.fire(yaw: 0, pitch: 10, power: 0.3);
+      final runner = await LevelRunner.load(tinyLevel([], [bystander()]));
+      await runner.fire(yawDeg: 0, pitchDeg: 10, power: 0.3);
       expect(runner.sim.rock, isNull);
       expect(runner.physics.dynamicBodies, hasLength(1));
       runner.dispose();
@@ -544,7 +584,7 @@ void main() {
       ]);
       final result = report.result;
       expect(result, isNotNull, reason: '$report');
-      expect(sum(result!), result.score, reason: '$report');
+      expect(breakdownTotal(result!), result.score, reason: '$report');
       expect(result.shotsUsed, report.shots.length);
       expect(result.villagersDown, lessThanOrEqualTo(result.villagersTotal));
       if (result.cleared) {
@@ -573,8 +613,8 @@ void main() {
   test('restart resets everything', () async {
     final spec = Levels.testMeadow();
     final runner = await LevelRunner.load(spec);
-    await runner.fire(yaw: 0, pitch: 14, power: 0.6);
-    await runner.fire(yaw: 11, pitch: 14, power: 0.6);
+    await runner.fire(yawDeg: 0, pitchDeg: 14, power: 0.6);
+    await runner.fire(yawDeg: 11, pitchDeg: 14, power: 0.6);
     expect(runner.sim.shotsUsed, 2);
     expect(runner.sim.score, greaterThan(0));
 
@@ -609,14 +649,14 @@ void main() {
       hasLength(spec.blocks.length + spec.villagers.length),
     );
     // And it plays the same as the first time.
-    final again = await runner.fire(yaw: 0, pitch: 14, power: 0.6);
+    final again = await runner.fire(yawDeg: 0, pitchDeg: 14, power: 0.6);
     expect(again.shotNumber, 1);
     runner.dispose();
   });
 
   group('slingshot', () {
     test('the preview matches the flight', () async {
-      final runner = await LevelRunner.load(tiny([], [bystander()]));
+      final runner = await LevelRunner.load(tinyLevel([], [bystander()]));
       const aim = SlingAim(yawDeg: 6, pitchDeg: 24, power: 0.7);
       final start = Sling.pouchPosition(Sling.defaultRest, aim);
       final velocity = Sling.velocity(aim);
@@ -663,21 +703,29 @@ void main() {
       final aim = Sling.aimAt(target, pitchDeg: 25)!;
       final start = Sling.pouchPosition(Sling.defaultRest, aim);
       final velocity = Sling.velocity(aim);
-      final flat = vm.Vector3(target.x - start.x, 0, target.z - start.z).length;
-      final flatSpeed = vm.Vector3(velocity.x, 0, velocity.z).length;
-      final t = flat / flatSpeed;
-      final y = start.y + velocity.y * t - 0.5 * Tuning.gravity * t * t;
-      expect(y, closeTo(target.y, 0.02));
+      final groundDistance = vm.Vector3(
+        target.x - start.x,
+        0,
+        target.z - start.z,
+      ).length;
+      final speedOverGround = vm.Vector3(velocity.x, 0, velocity.z).length;
+      final seconds = groundDistance / speedOverGround;
+      // On the textbook parabola.
+      final heightAtTarget =
+          start.y +
+          velocity.y * seconds -
+          0.5 * Tuning.gravity * seconds * seconds;
+      expect(heightAtTarget, closeTo(target.y, 0.02));
     });
   });
 
   test('a 150 block level steps fast enough for 120 Hz', () async {
     final runner = await LevelRunner.load(Levels.stress());
     expect(runner.sim.blocks, hasLength(150));
-    final watch = Stopwatch()..start();
-    final shot = await runner.fire(yaw: 0, pitch: 12, power: 0.9);
-    final steps = shot.timeToRest / runner.fixedTimestep;
-    final millisPerStep = watch.elapsedMicroseconds / 1000 / steps;
+    final stopwatch = Stopwatch()..start();
+    final shot = await runner.fire(yawDeg: 0, pitchDeg: 12, power: 0.9);
+    final steps = shot.secondsToRest / runner.fixedTimestep;
+    final millisPerStep = stopwatch.elapsedMicroseconds / 1000 / steps;
     // The budget at 120 Hz is 8.3 ms; leave it to rendering.
     expect(millisPerStep, lessThan(2.0), reason: '$millisPerStep ms per step');
     runner.dispose();

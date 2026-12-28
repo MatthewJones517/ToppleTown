@@ -25,10 +25,13 @@ abstract final class MovingScale {
     Alignment alignment = Alignment.center,
     required Widget? child,
   }) {
+    final isResting = scale == 1;
     return Transform.scale(
       scale: scale,
       alignment: alignment,
-      filterQuality: throughLayer && scale != 1 ? FilterQuality.medium : null,
+      // Giving a transform a filter quality is what makes Flutter draw the
+      // child into a picture of its own and stretch that.
+      filterQuality: throughLayer && !isResting ? FilterQuality.medium : null,
       child: child,
     );
   }
@@ -42,17 +45,21 @@ class PopIn extends StatefulWidget {
     this.delay = Duration.zero,
     this.duration = const Duration(milliseconds: 520),
     this.curve = Curves.elasticOut,
-    this.from = 0.0,
+    this.fromScale = 0.0,
     this.slide = Offset.zero,
   });
 
   final Widget child;
+
+  /// How long the child stays invisible before it pops.
   final Duration delay;
+
+  /// How long the pop itself takes, not counting [delay].
   final Duration duration;
   final Curve curve;
 
   /// Starting scale.
-  final double from;
+  final double fromScale;
 
   /// Starting offset in design units; the child settles at zero.
   final Offset slide;
@@ -62,36 +69,50 @@ class PopIn extends StatefulWidget {
 }
 
 class _PopInState extends State<PopIn> with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
+  /// Runs once through the delay and then the pop.
+  late final AnimationController _controller = AnimationController(
     vsync: this,
     duration: widget.delay + widget.duration,
   )..forward();
 
   @override
   void dispose() {
-    _c.dispose();
+    _controller.dispose();
     super.dispose();
+  }
+
+  /// The share of the controller's run that is the delay, from 0 to 1.
+  double get _delayFraction {
+    final totalMicroseconds = _controller.duration!.inMicroseconds;
+    if (totalMicroseconds == 0) return 0.0;
+    return widget.delay.inMicroseconds / totalMicroseconds;
+  }
+
+  /// How far through the pop itself the controller is: 0 for the whole of
+  /// the delay, then up to 1.
+  double _popProgress(double delayFraction) {
+    if (delayFraction >= 1) return 1.0;
+    final sinceDelay = _controller.value - delayFraction;
+    return (sinceDelay / (1 - delayFraction)).clamp(0.0, 1.0);
   }
 
   @override
   Widget build(BuildContext context) {
-    final total = _c.duration!.inMicroseconds;
-    final start = total == 0 ? 0.0 : widget.delay.inMicroseconds / total;
+    final delayFraction = _delayFraction;
     return AnimatedBuilder(
-      animation: _c,
+      animation: _controller,
       child: widget.child,
       builder: (context, child) {
-        final raw = start >= 1
-            ? 1.0
-            : ((_c.value - start) / (1 - start)).clamp(0.0, 1.0);
-        if (raw <= 0) return Opacity(opacity: 0, child: child);
-        final t = widget.curve.transform(raw);
-        final scale = widget.from + (1 - widget.from) * t;
-        final ease = Curves.easeOutCubic.transform(raw);
+        final progress = _popProgress(delayFraction);
+        if (progress <= 0) return Opacity(opacity: 0, child: child);
+        final scaleProgress = widget.curve.transform(progress);
+        final scale = widget.fromScale + (1 - widget.fromScale) * scaleProgress;
+        final slideProgress = Curves.easeOutCubic.transform(progress);
         return Opacity(
-          opacity: (raw * 5).clamp(0.0, 1.0),
+          // Fully solid a fifth of the way into the pop.
+          opacity: (progress * 5).clamp(0.0, 1.0),
           child: Transform.translate(
-            offset: widget.slide * (1 - ease),
+            offset: widget.slide * (1 - slideProgress),
             child: MovingScale.of(scale: scale, child: child),
           ),
         );
@@ -111,6 +132,8 @@ class PopOnChange extends StatefulWidget {
 
   final Object? value;
   final Widget child;
+
+  /// How much bigger than normal the child jumps: 0.35 is 35% bigger.
   final double amount;
 
   @override
@@ -119,7 +142,9 @@ class PopOnChange extends StatefulWidget {
 
 class _PopOnChangeState extends State<PopOnChange>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
+  /// 0 at the moment of a change, 1 when the pop is over. It starts at 1,
+  /// so nothing pops until the first change.
+  late final AnimationController _controller = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 520),
     value: 1,
@@ -128,25 +153,25 @@ class _PopOnChangeState extends State<PopOnChange>
   @override
   void didUpdateWidget(PopOnChange oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.value != widget.value) _c.forward(from: 0);
+    if (oldWidget.value != widget.value) _controller.forward(from: 0);
   }
 
   @override
   void dispose() {
-    _c.dispose();
+    _controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: _c,
+      animation: _controller,
       child: widget.child,
       builder: (context, child) {
         // Jumps to the big size, then springs back.
-        final t = Curves.elasticOut.transform(_c.value);
+        final springBack = Curves.elasticOut.transform(_controller.value);
         return Transform.scale(
-          scale: 1 + widget.amount * (1 - t),
+          scale: 1 + widget.amount * (1 - springBack),
           child: child,
         );
       },
@@ -166,8 +191,13 @@ class CountUp extends StatefulWidget {
   });
 
   final int value;
+
+  /// Builds the number; [shown] is the one to show right now.
   final Widget Function(BuildContext context, int shown) builder;
   final Duration duration;
+
+  /// How much bigger than normal the number swells in the middle of a roll:
+  /// 0.22 is 22% bigger.
   final double pop;
 
   @override
@@ -175,57 +205,62 @@ class CountUp extends StatefulWidget {
 }
 
 class _CountUpState extends State<CountUp> with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
+  /// 0 when a roll starts, 1 when the number has arrived.
+  late final AnimationController _controller = AnimationController(
     vsync: this,
     duration: widget.duration,
     value: 1,
   );
-  late int _from = widget.value;
 
-  int get _shown {
-    final t = Curves.easeOutCubic.transform(_c.value);
-    return (_from + (widget.value - _from) * t).round();
+  /// The number the current roll started from.
+  late int _rollStart = widget.value;
+
+  /// The number on screen right now in a roll that ends at [target].
+  int _shownOnTheWayTo(int target) {
+    final rollProgress = Curves.easeOutCubic.transform(_controller.value);
+    return (_rollStart + (target - _rollStart) * rollProgress).round();
   }
 
   @override
   void didUpdateWidget(CountUp oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.value != widget.value) {
-      // Start from whatever is on screen, or snap when the score resets.
-      final t = Curves.easeOutCubic.transform(_c.value);
-      final current = (_from + (oldWidget.value - _from) * t).round();
-      if (widget.value < oldWidget.value) {
-        _from = widget.value;
-        _c.value = 1;
-      } else {
-        _from = current;
-        _c.forward(from: 0);
-      }
+    if (oldWidget.value == widget.value) return;
+    final wasReset = widget.value < oldWidget.value;
+    if (wasReset) {
+      // A number that goes down is a score starting again: snap to it.
+      _rollStart = widget.value;
+      _controller.value = 1;
+    } else {
+      // Roll on from whatever is on screen, even in the middle of a roll.
+      _rollStart = _shownOnTheWayTo(oldWidget.value);
+      _controller.forward(from: 0);
     }
   }
 
   @override
   void dispose() {
-    _c.dispose();
+    _controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: _c,
+      animation: _controller,
       builder: (context, _) {
-        final bump = math.sin(_c.value * math.pi) * widget.pop;
+        // Swells up to the middle of the roll and back down by its end.
+        final swell = math.sin(_controller.value * math.pi) * widget.pop;
         return Transform.scale(
-          scale: 1 + bump,
-          child: widget.builder(context, _shown),
+          scale: 1 + swell,
+          child: widget.builder(context, _shownOnTheWayTo(widget.value)),
         );
       },
     );
   }
 }
 
-/// Endless gentle motion: bobbing up and down and rocking side to side.
+/// Endless gentle motion: bobbing up and down, rocking side to side and
+/// swelling and shrinking, each only if asked for.
 class Idle extends StatefulWidget {
   const Idle({
     super.key,
@@ -247,6 +282,8 @@ class Idle extends StatefulWidget {
 
   /// Scale either way.
   final double pulse;
+
+  /// How long one full swing there and back takes.
   final Duration period;
 
   /// 0 to 1, to keep neighbours out of step.
@@ -257,41 +294,45 @@ class Idle extends StatefulWidget {
 }
 
 class _IdleState extends State<Idle> with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
+  late final AnimationController _controller = AnimationController(
     vsync: this,
     duration: widget.period,
   )..repeat();
 
   @override
   void dispose() {
-    _c.dispose();
+    _controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: _c,
+      animation: _controller,
       child: widget.child,
       builder: (context, child) {
-        final a = (_c.value + widget.phase) * 2 * math.pi;
-        Widget out = child!;
+        // One sine wave drives all three motions, so they stay in step.
+        final swingRadians = (_controller.value + widget.phase) * 2 * math.pi;
+        Widget moving = child!;
         if (widget.pulse != 0) {
-          out = Transform.scale(
-            scale: 1 + math.sin(a) * widget.pulse,
-            child: out,
+          moving = Transform.scale(
+            scale: 1 + math.sin(swingRadians) * widget.pulse,
+            child: moving,
           );
         }
         if (widget.rock != 0) {
-          out = Transform.rotate(angle: math.sin(a) * widget.rock, child: out);
-        }
-        if (widget.bob != 0) {
-          out = Transform.translate(
-            offset: Offset(0, math.sin(a) * widget.bob),
-            child: out,
+          moving = Transform.rotate(
+            angle: math.sin(swingRadians) * widget.rock,
+            child: moving,
           );
         }
-        return out;
+        if (widget.bob != 0) {
+          moving = Transform.translate(
+            offset: Offset(0, math.sin(swingRadians) * widget.bob),
+            child: moving,
+          );
+        }
+        return moving;
       },
     );
   }
@@ -312,6 +353,8 @@ class Scrim extends StatelessWidget {
   Widget build(BuildContext context) {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
+      // Empty handlers: claiming taps and drags is all the scrim does with
+      // them.
       onTap: () {},
       onPanDown: (_) {},
       child: ColoredBox(

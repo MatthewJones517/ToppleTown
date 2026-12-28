@@ -11,561 +11,641 @@ from math import sin, cos, pi, radians, sqrt, atan2
 import bmesh
 from mathutils import Vector, Matrix
 
-from .common import (Asset, new_bm, lathe, tube, icosphere, prism, paint_faces, xform, shade)
+from .common import Asset, new_bmesh, lathe, tube, icosphere, prism, paint_faces, transform_mesh
 
-HEAD_ZC = 0.238     # head centre height
-HEAD_RZ = 0.212     # head half height  (head spans z 0.026 .. 0.45)
-HEAD_R = 0.218      # head radius
-HEAD_P = 2.3        # superellipse exponent (slightly boxy = chunky)
-NECK = Vector((0.0, 0.0, 0.03))
+HEAD_CENTER_Z = 0.238       # height of the head centre
+HEAD_HALF_HEIGHT = 0.212    # the head spans z 0.026 .. 0.45
+HEAD_RADIUS = 0.218
+HEAD_SUPERELLIPSE_EXPONENT = 2.3    # 2 would be an ellipse; a little more is slightly boxy = chunky
+NECK_PIVOT = Vector((0.0, 0.0, 0.03))
 # Face features are designed on a reference head (radius 0.205, centre 0.25)
 # and mapped onto the real head, so the head can be resized in one place.
-FACE_S = HEAD_R / 0.205
+FACE_SCALE = HEAD_RADIUS / 0.205
 
 
-def fmap(x, z):
-    return x * FACE_S, HEAD_ZC + (z - 0.25) * FACE_S
+def face_to_head(x, z):
+    """A point (x, z) designed on the reference head -> the same spot on the real head."""
+    return x * FACE_SCALE, HEAD_CENTER_Z + (z - 0.25) * FACE_SCALE
 
 
-def head_r(z):
-    t = (z - HEAD_ZC) / HEAD_RZ
-    if abs(t) >= 1.0:
+def head_radius_at(z):
+    """Radius of the head at height z; 0 above and below the head."""
+    relative_height = (z - HEAD_CENTER_Z) / HEAD_HALF_HEIGHT        # -1 at the chin, +1 at the crown
+    if abs(relative_height) >= 1.0:
         return 0.0
-    return HEAD_R * (1.0 - abs(t) ** HEAD_P) ** (1.0 / HEAD_P) * (1.0 - 0.07 * t)
+    superellipse = (1.0 - abs(relative_height) ** HEAD_SUPERELLIPSE_EXPONENT) ** (1.0 / HEAD_SUPERELLIPSE_EXPONENT)
+    taper = 1.0 - 0.07 * relative_height        # a little wider at the jaw than at the crown
+    return HEAD_RADIUS * superellipse * taper
 
 
-def head_surf(x, z):
+def head_surface_at(x, z):
     """Point and normal on the analytic head surface in front view coords."""
-    r = head_r(z)
-    x = max(-r * 0.985, min(r * 0.985, x))
-    y = -sqrt(max(r * r - x * x, 0.0))
-    dr = (head_r(z + 1e-4) - head_r(z - 1e-4)) / 2e-4
-    n = Vector((x, y, -r * dr)).normalized()
-    return Vector((x, y, z)), n
+    radius = head_radius_at(z)
+    x = max(-radius * 0.985, min(radius * 0.985, x))
+    y = -sqrt(max(radius * radius - x * x, 0.0))
+    radius_slope = (head_radius_at(z + 1e-4) - head_radius_at(z - 1e-4)) / 2e-4
+    normal = Vector((x, y, -radius * radius_slope)).normalized()
+    return Vector((x, y, z)), normal
 
 
 # ------------------------------------------------------------ 2D shapes ----
 class Shape:
+    """A flat mesh drawn in front view on the reference head: points (x, z) and faces that index them."""
+
     def __init__(self):
-        self.v = []
-        self.f = []
+        self.points = []
+        self.faces = []
 
 
 class Disc(Shape):
-    def __init__(self, cx, cz, rx, rz, segs=12, rings=2, rot=0.0):
+    """An ellipse: a centre point with rings of points around it. rotation is in radians."""
+
+    def __init__(self, center_x, center_z, radius_x, radius_z, segments=12, rings=2, rotation=0.0):
         super().__init__()
-        self.c = (cx, cz)
-        self.rx, self.rz, self.rot = rx, rz, rot
-        cr, sr = cos(rot), sin(rot)
-        self.v.append((cx, cz))
-        for k in range(1, rings + 1):
-            fr = k / rings
-            for i in range(segs):
-                a = 2 * pi * i / segs
-                px, pz = rx * fr * cos(a), rz * fr * sin(a)
-                self.v.append((cx + px * cr - pz * sr, cz + px * sr + pz * cr))
-        for i in range(segs):
-            j = (i + 1) % segs
-            self.f.append((0, 1 + i, 1 + j))
-        for k in range(1, rings):
-            a0 = 1 + (k - 1) * segs
-            b0 = 1 + k * segs
-            for i in range(segs):
-                j = (i + 1) % segs
-                self.f.append((a0 + i, b0 + i, b0 + j, a0 + j))
+        self.center = (center_x, center_z)
+        self.radius_x, self.radius_z, self.rotation = radius_x, radius_z, rotation
+        cos_rotation, sin_rotation = cos(rotation), sin(rotation)
+        self.points.append((center_x, center_z))
+        for ring in range(1, rings + 1):
+            ring_fraction = ring / rings
+            for i in range(segments):
+                angle = 2 * pi * i / segments
+                local_x, local_z = radius_x * ring_fraction * cos(angle), radius_z * ring_fraction * sin(angle)
+                self.points.append((center_x + local_x * cos_rotation - local_z * sin_rotation,
+                                    center_z + local_x * sin_rotation + local_z * cos_rotation))
+        for i in range(segments):
+            j = (i + 1) % segments
+            self.faces.append((0, 1 + i, 1 + j))
+        for ring in range(1, rings):
+            inner_start = 1 + (ring - 1) * segments
+            outer_start = 1 + ring * segments
+            for i in range(segments):
+                j = (i + 1) % segments
+                self.faces.append((inner_start + i, outer_start + i, outer_start + j, inner_start + j))
 
-    def rho2(self, x, z):
-        dx, dz = x - self.c[0], z - self.c[1]
-        cr, sr = cos(-self.rot), sin(-self.rot)
-        lx, lz = dx * cr - dz * sr, dx * sr + dz * cr
-        return (lx / self.rx) ** 2 + (lz / self.rz) ** 2
+    def normalized_distance_squared(self, x, z):
+        """0 at the centre of the disc, 1 on its edge, more than 1 outside."""
+        dx, dz = x - self.center[0], z - self.center[1]
+        cos_rotation, sin_rotation = cos(-self.rotation), sin(-self.rotation)
+        local_x, local_z = dx * cos_rotation - dz * sin_rotation, dx * sin_rotation + dz * cos_rotation
+        return (local_x / self.radius_x) ** 2 + (local_z / self.radius_z) ** 2
 
-    def height(self, base, dome):
-        def h(x, z):
-            return base + dome * max(0.0, 1.0 - self.rho2(x, z))
-        return h
+    def domed_height(self, base, dome):
+        """A height function: base at the edge of the disc, rising to base + dome at its centre."""
+        def height_at(x, z):
+            return base + dome * max(0.0, 1.0 - self.normalized_distance_squared(x, z))
+        return height_at
 
 
 class Stroke(Shape):
-    def __init__(self, pts, width, cap=3):
+    """A line of the given width through the points, with round ends."""
+
+    def __init__(self, points, width, cap_segments=3):
         super().__init__()
-        P = [Vector((p[0], p[1])) for p in pts]
-        n = len(P)
-        hw = width / 2
-        L, R = [], []
-        tans = []
-        for i in range(n):
-            t = (P[min(i + 1, n - 1)] - P[max(i - 1, 0)]).normalized()
-            tans.append(t)
-            nrm = Vector((-t.y, t.x))
-            self.v.append(tuple(P[i] + nrm * hw))
-            L.append(len(self.v) - 1)
-            self.v.append(tuple(P[i] - nrm * hw))
-            R.append(len(self.v) - 1)
-        for i in range(n - 1):
-            self.f.append((R[i], R[i + 1], L[i + 1], L[i]))
+        path = [Vector((p[0], p[1])) for p in points]
+        point_count = len(path)
+        half_width = width / 2
+        left, right = [], []
+        tangents = []
+        for i in range(point_count):
+            tangent = (path[min(i + 1, point_count - 1)] - path[max(i - 1, 0)]).normalized()
+            tangents.append(tangent)
+            normal = Vector((-tangent.y, tangent.x))
+            self.points.append(tuple(path[i] + normal * half_width))
+            left.append(len(self.points) - 1)
+            self.points.append(tuple(path[i] - normal * half_width))
+            right.append(len(self.points) - 1)
+        for i in range(point_count - 1):
+            self.faces.append((right[i], right[i + 1], left[i + 1], left[i]))
         # round caps
-        t = tans[-1]
-        nrm = Vector((-t.y, t.x))
-        ring = [R[-1]]
-        for k in range(1, cap):
-            a = -pi / 2 + pi * k / cap
-            self.v.append(tuple(P[-1] + (t * cos(a) + nrm * sin(a)) * hw))
-            ring.append(len(self.v) - 1)
-        ring.append(L[-1])
-        self.f.append(tuple(ring))
-        t = tans[0]
-        nrm = Vector((-t.y, t.x))
-        ring = [L[0]]
-        for k in range(1, cap):
-            a = pi / 2 + pi * k / cap
-            self.v.append(tuple(P[0] + (t * cos(a) + nrm * sin(a)) * hw))
-            ring.append(len(self.v) - 1)
-        ring.append(R[0])
-        self.f.append(tuple(ring))
+        tangent = tangents[-1]
+        normal = Vector((-tangent.y, tangent.x))
+        ring = [right[-1]]
+        for k in range(1, cap_segments):
+            angle = -pi / 2 + pi * k / cap_segments
+            self.points.append(tuple(path[-1] + (tangent * cos(angle) + normal * sin(angle)) * half_width))
+            ring.append(len(self.points) - 1)
+        ring.append(left[-1])
+        self.faces.append(tuple(ring))
+        tangent = tangents[0]
+        normal = Vector((-tangent.y, tangent.x))
+        ring = [left[0]]
+        for k in range(1, cap_segments):
+            angle = pi / 2 + pi * k / cap_segments
+            self.points.append(tuple(path[0] + (tangent * cos(angle) + normal * sin(angle)) * half_width))
+            ring.append(len(self.points) - 1)
+        ring.append(right[0])
+        self.faces.append(tuple(ring))
 
 
 class Cross(Shape):
     """X shaped eye for the knocked out face."""
-    def __init__(self, cx, cz, L, w, rot=pi / 4):
+    def __init__(self, center_x, center_z, arm_length, arm_half_width, rotation=pi / 4):
         super().__init__()
-        o = [(L, -w), (L, w), (w, w), (w, L), (-w, L), (-w, w), (-L, w), (-L, -w), (-w, -w), (-w, -L), (w, -L),
-             (w, -w)]
-        cr, sr = cos(rot), sin(rot)
-        self.v.append((cx, cz))
-        for (x, z) in o:
-            self.v.append((cx + x * cr - z * sr, cz + x * sr + z * cr))
+        long, short = arm_length, arm_half_width
+        outline = [(long, -short), (long, short), (short, short), (short, long), (-short, long), (-short, short),
+                   (-long, short), (-long, -short), (-short, -short), (-short, -long), (short, -long), (short, -short)]
+        cos_rotation, sin_rotation = cos(rotation), sin(rotation)
+        self.points.append((center_x, center_z))
+        for (x, z) in outline:
+            self.points.append((center_x + x * cos_rotation - z * sin_rotation,
+                                center_z + x * sin_rotation + z * cos_rotation))
         for i in range(12):
-            self.f.append((0, 1 + i, 1 + (i + 1) % 12))
+            self.faces.append((0, 1 + i, 1 + (i + 1) % 12))
 
 
-def emit(node, shape, mat, h, low=None, smooth=40):
-    """Project a 2D shape onto the head, lifted by h(x, z), with a skirt wall
-    that dives back under the surface so nothing floats."""
-    bm = new_bm()
-    top = []
-    index = {}
-    for i, (x, z) in enumerate(shape.v):
-        p, n = head_surf(*fmap(x, z))
-        v = bm.verts.new(p + n * h(x, z))
-        top.append(v)
-        index[v] = i
-    for f in shape.f:
-        bm.faces.new([top[i] for i in f])
+def emboss_on_head(node, shape, material, height_at, skirt_height_at=None, smooth_angle=40):
+    """Project a 2D shape onto the head, lifted off the surface by height_at(x, z), with a skirt wall
+    that dives back under the surface so nothing floats.
+
+    skirt_height_at(x, z): where the bottom of the skirt wall ends; by default 7 mm under the head surface."""
+    bm = new_bmesh()
+    top_verts = []
+    shape_index_of = {}
+    for i, (x, z) in enumerate(shape.points):
+        surface_point, normal = head_surface_at(*face_to_head(x, z))
+        vert = bm.verts.new(surface_point + normal * height_at(x, z))
+        top_verts.append(vert)
+        shape_index_of[vert] = i
+    for face in shape.faces:
+        bm.faces.new([top_verts[i] for i in face])
     bm.normal_update()
-    boundary = [e for e in bm.edges if len(e.link_faces) == 1]
-    lowv = {}
-    for e in boundary:
-        f = e.link_faces[0]
-        for l in f.loops:
-            if l.edge == e:
-                v1, v2 = l.vert, l.link_loop_next.vert
+    boundary_edges = [edge for edge in bm.edges if len(edge.link_faces) == 1]
+    skirt_verts = {}
+    for edge in boundary_edges:
+        face = edge.link_faces[0]
+        for loop in face.loops:
+            if loop.edge == edge:
+                start, end = loop.vert, loop.link_loop_next.vert
                 break
-        for v in (v1, v2):
-            if v not in lowv:
-                x, z = shape.v[index[v]]
-                p, n = head_surf(*fmap(x, z))
-                lowv[v] = bm.verts.new(p + n * (low(x, z) if low else -0.007))
-        bm.faces.new((v2, v1, lowv[v1], lowv[v2]))
+        for vert in (start, end):
+            if vert not in skirt_verts:
+                x, z = shape.points[shape_index_of[vert]]
+                surface_point, normal = head_surface_at(*face_to_head(x, z))
+                skirt_height = skirt_height_at(x, z) if skirt_height_at else -0.007
+                skirt_verts[vert] = bm.verts.new(surface_point + normal * skirt_height)
+        bm.faces.new((end, start, skirt_verts[start], skirt_verts[end]))
     bm.normal_update()
-    node.add(bm, mat, smooth=smooth)
+    node.add(bm, material, smooth_angle=smooth_angle)
 
 
-def _on(parent_h, gap, disc=None, dome=0.0):
-    def h(x, z):
-        v = parent_h(x, z) + gap
-        if disc is not None and dome:
-            v += dome * max(0.0, 1.0 - disc.rho2(x, z))
-        return v
-    return h
+def _height_above(parent_height_at, gap, disc=None, dome_height=0.0):
+    """A height function that stays gap above another one, with an optional dome over disc."""
+    def height_at(x, z):
+        height = parent_height_at(x, z) + gap
+        if disc is not None and dome_height:
+            height += dome_height * max(0.0, 1.0 - disc.normalized_distance_squared(x, z))
+        return height
+    return height_at
 
 
-def _under(parent_h):
-    return lambda x, z: parent_h(x, z) - 0.002
+def _just_under(parent_height_at):
+    return lambda x, z: parent_height_at(x, z) - 0.002
 
 
-EYE_X, EYE_Z = 0.080, 0.262
+EYE_X, EYE_Z = 0.080, 0.262     # centre of one eye on the reference head; the other eye is mirrored
 
 
-def _eyes(node, rx, rz, pup_rx, pup_rz, look=(0.0, 0.0), ez=EYE_Z, highlights=True):
-    for sx in (-1, 1):
-        w = Disc(sx * EYE_X, ez, rx, rz, segs=12, rings=2)
-        hw = w.height(0.0065, 0.0075)
-        emit(node, w, "mat_eye_white", hw)
-        pc = (sx * EYE_X - sx * 0.006 + look[0], ez - 0.006 + look[1])
-        p = Disc(pc[0], pc[1], pup_rx, pup_rz, segs=10, rings=1)
-        hp = _on(hw, 0.0035, p, 0.0025)
-        emit(node, p, "mat_eye_black", hp, _under(hw))
+def _add_eyes(node, radius_x, radius_z, pupil_radius_x, pupil_radius_z, look=(0.0, 0.0), eye_z=EYE_Z,
+              highlights=True):
+    """Eye whites, pupils shifted by look (x, z), and the glints on the pupils when highlights is set."""
+    for x_sign in (-1, 1):
+        white = Disc(x_sign * EYE_X, eye_z, radius_x, radius_z, segments=12, rings=2)
+        white_height = white.domed_height(0.0065, 0.0075)
+        emboss_on_head(node, white, "mat_eye_white", white_height)
+        pupil_center = (x_sign * EYE_X - x_sign * 0.006 + look[0], eye_z - 0.006 + look[1])
+        pupil = Disc(pupil_center[0], pupil_center[1], pupil_radius_x, pupil_radius_z, segments=10, rings=1)
+        pupil_height = _height_above(white_height, 0.0035, pupil, 0.0025)
+        emboss_on_head(node, pupil, "mat_eye_black", pupil_height, _just_under(white_height))
         if highlights:
-            k = pup_rx / 0.031
-            g = Disc(pc[0] - 0.011 * k, pc[1] + 0.014 * k, 0.0115 * k, 0.0115 * k, segs=8, rings=1)
-            emit(node, g, "mat_eye_white", _on(hp, 0.003), _under(hp))
-            if k > 0.7:
-                g2 = Disc(pc[0] + 0.011 * k, pc[1] - 0.013 * k, 0.0055 * k, 0.0055 * k, segs=6, rings=1)
-                emit(node, g2, "mat_eye_white", _on(hp, 0.003), _under(hp))
+            pupil_scale = pupil_radius_x / 0.031      # the glints are sized for the pupil of the idle face
+            glint = Disc(pupil_center[0] - 0.011 * pupil_scale, pupil_center[1] + 0.014 * pupil_scale,
+                         0.0115 * pupil_scale, 0.0115 * pupil_scale, segments=8, rings=1)
+            glint_height = _height_above(pupil_height, 0.003)
+            emboss_on_head(node, glint, "mat_eye_white", glint_height, _just_under(pupil_height))
+            if pupil_scale > 0.7:
+                small_glint = Disc(pupil_center[0] + 0.011 * pupil_scale, pupil_center[1] - 0.013 * pupil_scale,
+                                   0.0055 * pupil_scale, 0.0055 * pupil_scale, segments=6, rings=1)
+                emboss_on_head(node, small_glint, "mat_eye_white", glint_height, _just_under(pupil_height))
 
 
-def _flat(hv):
-    return lambda x, z: hv
+def _constant_height(height):
+    return lambda x, z: height
 
 
-def face_idle(node):
-    _eyes(node, 0.050, 0.064, 0.031, 0.038)
-    for sx in (-1, 1):
-        emit(node, Stroke([(sx * 0.048, 0.354), (sx * 0.082, 0.360), (sx * 0.114, 0.346)], 0.012), "mat_brow",
-             _flat(0.0065))
-        emit(node, Disc(sx * 0.134, 0.198, 0.027, 0.017, segs=8, rings=1), "mat_blush", _flat(0.0055))
-    a = 0.044
-    pts = [(-a + 2 * a * i / 6, 0.160 + 0.017 * ((-a + 2 * a * i / 6) / a) ** 2) for i in range(7)]
-    emit(node, Stroke(pts, 0.012), "mat_mouth", _flat(0.0065))
+def add_face_idle(node):
+    _add_eyes(node, 0.050, 0.064, 0.031, 0.038)
+    for x_sign in (-1, 1):
+        brow = Stroke([(x_sign * 0.048, 0.354), (x_sign * 0.082, 0.360), (x_sign * 0.114, 0.346)], 0.012)
+        emboss_on_head(node, brow, "mat_brow", _constant_height(0.0065))
+        blush = Disc(x_sign * 0.134, 0.198, 0.027, 0.017, segments=8, rings=1)
+        emboss_on_head(node, blush, "mat_blush", _constant_height(0.0055))
+    mouth_half_width = 0.044
+    mouth_points = []       # a smile: seven points on a parabola
+    for i in range(7):
+        x = -mouth_half_width + 2 * mouth_half_width * i / 6
+        mouth_points.append((x, 0.160 + 0.017 * (x / mouth_half_width) ** 2))
+    emboss_on_head(node, Stroke(mouth_points, 0.012), "mat_mouth", _constant_height(0.0065))
 
 
-def face_scared(node):
-    _eyes(node, 0.057, 0.073, 0.015, 0.018, look=(0.0, 0.006), ez=0.268)
-    for sx in (-1, 1):
-        emit(node, Stroke([(sx * 0.038, 0.383), (sx * 0.076, 0.375), (sx * 0.114, 0.356)], 0.013), "mat_brow",
-             _flat(0.0065))
-    m = Disc(0.0, 0.150, 0.027, 0.032, segs=12, rings=2)
-    hm = m.height(0.0065, 0.002)
-    emit(node, m, "mat_mouth", hm)
-    t = Disc(0.0, 0.134, 0.016, 0.010, segs=8, rings=1)
-    emit(node, t, "mat_tongue", _on(hm, 0.003), _under(hm))
+def add_face_scared(node):
+    _add_eyes(node, 0.057, 0.073, 0.015, 0.018, look=(0.0, 0.006), eye_z=0.268)
+    for x_sign in (-1, 1):
+        brow = Stroke([(x_sign * 0.038, 0.383), (x_sign * 0.076, 0.375), (x_sign * 0.114, 0.356)], 0.013)
+        emboss_on_head(node, brow, "mat_brow", _constant_height(0.0065))
+    mouth = Disc(0.0, 0.150, 0.027, 0.032, segments=12, rings=2)
+    mouth_height = mouth.domed_height(0.0065, 0.002)
+    emboss_on_head(node, mouth, "mat_mouth", mouth_height)
+    tongue = Disc(0.0, 0.134, 0.016, 0.010, segments=8, rings=1)
+    emboss_on_head(node, tongue, "mat_tongue", _height_above(mouth_height, 0.003), _just_under(mouth_height))
 
 
-def face_ko(node):
-    for sx in (-1, 1):
-        emit(node, Cross(sx * EYE_X, 0.262, 0.045, 0.0115), "mat_eye_black", _flat(0.007))
-        emit(node, Stroke([(sx * 0.044, 0.336), (sx * 0.080, 0.341), (sx * 0.116, 0.328)], 0.013), "mat_brow",
-             _flat(0.0065))
-    pts = [(-0.052 + 0.104 * i / 12, 0.166 + 0.009 * sin(2 * pi * i / 6)) for i in range(13)]
-    mouth = Stroke(pts, 0.011)
-    hm = _flat(0.0065)
-    emit(node, mouth, "mat_mouth", hm)
-    t = Disc(0.026, 0.146, 0.016, 0.023, segs=10, rings=1)
-    emit(node, t, "mat_tongue", _on(hm, 0.003), _flat(-0.007))
+def add_face_ko(node):
+    """The knocked out face: crosses for eyes, a wavy mouth and the tongue hanging out."""
+    for x_sign in (-1, 1):
+        emboss_on_head(node, Cross(x_sign * EYE_X, 0.262, 0.045, 0.0115), "mat_eye_black", _constant_height(0.007))
+        brow = Stroke([(x_sign * 0.044, 0.336), (x_sign * 0.080, 0.341), (x_sign * 0.116, 0.328)], 0.013)
+        emboss_on_head(node, brow, "mat_brow", _constant_height(0.0065))
+    mouth_points = [(-0.052 + 0.104 * i / 12, 0.166 + 0.009 * sin(2 * pi * i / 6)) for i in range(13)]
+    mouth = Stroke(mouth_points, 0.011)
+    mouth_height = _constant_height(0.0065)
+    emboss_on_head(node, mouth, "mat_mouth", mouth_height)
+    tongue = Disc(0.026, 0.146, 0.016, 0.023, segments=10, rings=1)
+    emboss_on_head(node, tongue, "mat_tongue", _height_above(mouth_height, 0.003), _constant_height(-0.007))
 
 
 # ------------------------------------------------------------- the body ----
-TORSO = [(0.0, -0.385), (0.095, -0.378), (0.160, -0.345), (0.188, -0.285), (0.192, -0.215), (0.180, -0.140),
-         (0.158, -0.075), (0.132, -0.025), (0.108, 0.018), (0.085, 0.050), (0.0, 0.060)]
+TORSO_PROFILE = [(0.0, -0.385), (0.095, -0.378), (0.160, -0.345), (0.188, -0.285), (0.192, -0.215), (0.180, -0.140),
+                 (0.158, -0.075), (0.132, -0.025), (0.108, 0.018), (0.085, 0.050), (0.0, 0.060)]
 
 
-def torso_r(z):
-    for (r0, z0), (r1, z1) in zip(TORSO, TORSO[1:]):
+def torso_radius_at(z):
+    """Radius of the torso at height z, read off TORSO_PROFILE; 0 above and below it."""
+    for (r0, z0), (r1, z1) in zip(TORSO_PROFILE, TORSO_PROFILE[1:]):
         if z0 <= z <= z1:
             return r0 + (r1 - r0) * (z - z0) / (z1 - z0)
     return 0.0
 
 
-def base_body(node, torso_mats, torso_fn, sleeve, hand, leg, foot, foot_len=1.0, hand_scale=1.0):
-    """sleeve / hand / leg / foot: (left, right) material names (left = -X)."""
-    bm = lathe(TORSO, 16)
-    for f in bm.faces:
-        f.material_index = torso_fn(f.calc_center_median())
-    node.add(bm, torso_mats, smooth=50)
-    for k, sx in enumerate((-1, 1)):
-        legb = lathe([(0.062, -0.435), (0.066, -0.33)], 8, cap_bottom=False, cap_top=False)
-        xform(legb, loc=(sx * 0.082, 0.0, 0.0))
-        node.add(legb, leg[k], smooth=50)
-        footb = lathe([(1.0, 0.0), (0.97, 0.28), (0.84, 0.58), (0.58, 0.84), (0.0, 1.0)], 10)
-        xform(footb, loc=(sx * 0.086, -0.036, -0.45), rot=(0, 0, sx * 12), scale=(0.068, 0.098 * foot_len, 0.078))
-        node.add(footb, foot[k], smooth=50)
-        arm = tube([(sx * 0.135, 0.0, -0.015), (sx * 0.203, -0.012, -0.07), (sx * 0.228, -0.03, -0.15)],
-                   [0.05, 0.046, 0.041], segs=8)
-        node.add(arm, sleeve[k], smooth=50)
-        hb = icosphere(0.05 * hand_scale, 1, scale=(0.95, 1.0, 1.1), loc=(sx * 0.229, -0.035, -0.187))
-        node.add(hb, hand[k], smooth=60)
-        th = icosphere(0.021 * hand_scale, 0, loc=(sx * 0.212, -0.078, -0.176))
-        node.add(th, hand[k], smooth=80)
+def add_base_body(node, torso_materials, torso_material_index_at, sleeve, hand, leg, foot, foot_length=1.0,
+                  hand_scale=1.0):
+    """The body all villagers share: torso, legs, feet, arms and hands.
+
+    torso_material_index_at(centre of a face) -> index into torso_materials.
+    sleeve / hand / leg / foot: (left, right) material names (left = -X)."""
+    bm = lathe(TORSO_PROFILE, 16)
+    for face in bm.faces:
+        face.material_index = torso_material_index_at(face.calc_center_median())
+    node.add(bm, torso_materials, smooth_angle=50)
+    for side, x_sign in enumerate((-1, 1)):
+        leg_mesh = lathe([(0.062, -0.435), (0.066, -0.33)], 8, cap_bottom=False, cap_top=False)
+        transform_mesh(leg_mesh, location=(x_sign * 0.082, 0.0, 0.0))
+        node.add(leg_mesh, leg[side], smooth_angle=50)
+        foot_mesh = lathe([(1.0, 0.0), (0.97, 0.28), (0.84, 0.58), (0.58, 0.84), (0.0, 1.0)], 10)
+        transform_mesh(foot_mesh, location=(x_sign * 0.086, -0.036, -0.45), rotation_degrees=(0, 0, x_sign * 12),
+                       scale=(0.068, 0.098 * foot_length, 0.078))
+        node.add(foot_mesh, foot[side], smooth_angle=50)
+        arm = tube([(x_sign * 0.135, 0.0, -0.015), (x_sign * 0.203, -0.012, -0.07), (x_sign * 0.228, -0.03, -0.15)],
+                   [0.05, 0.046, 0.041], segments=8)
+        node.add(arm, sleeve[side], smooth_angle=50)
+        hand_mesh = icosphere(0.05 * hand_scale, 1, scale=(0.95, 1.0, 1.1), location=(x_sign * 0.229, -0.035, -0.187))
+        node.add(hand_mesh, hand[side], smooth_angle=60)
+        thumb = icosphere(0.021 * hand_scale, 0, location=(x_sign * 0.212, -0.078, -0.176))
+        node.add(thumb, hand[side], smooth_angle=80)
 
 
-def base_head(node):
-    prof = []
+def add_base_head(node):
+    """The bare head with nose and ears. The faces and the headgear are separate nodes."""
+    profile = []
     for k in range(11):
-        t = -cos(pi * k / 10)
-        z = HEAD_ZC + HEAD_RZ * t
-        prof.append((0.0 if k in (0, 10) else head_r(z), z))
-    node.add(lathe(prof, 20), "mat_skin", smooth=60)
-    nz = fmap(0, 0.210)[1]
-    node.add(icosphere(0.021 * FACE_S, 1, scale=(1.15, 1.0, 0.9), loc=(0.0, -head_r(nz) + 0.003, nz)), "mat_skin",
-             smooth=80)
-    ez = fmap(0, 0.245)[1]
-    for sx in (-1, 1):
-        node.add(icosphere(0.032 * FACE_S, 0, scale=(0.55, 0.85, 1.0), loc=(sx * (head_r(ez) - 0.002), 0.012, ez)),
-                 "mat_skin", smooth=80)
+        relative_height = -cos(pi * k / 10)
+        z = HEAD_CENTER_Z + HEAD_HALF_HEIGHT * relative_height
+        profile.append((0.0 if k in (0, 10) else head_radius_at(z), z))
+    node.add(lathe(profile, 20), "mat_skin", smooth_angle=60)
+    nose_z = face_to_head(0, 0.210)[1]
+    nose = icosphere(0.021 * FACE_SCALE, 1, scale=(1.15, 1.0, 0.9),
+                     location=(0.0, -head_radius_at(nose_z) + 0.003, nose_z))
+    node.add(nose, "mat_skin", smooth_angle=80)
+    ear_z = face_to_head(0, 0.245)[1]
+    for x_sign in (-1, 1):
+        ear = icosphere(0.032 * FACE_SCALE, 0, scale=(0.55, 0.85, 1.0),
+                        location=(x_sign * (head_radius_at(ear_z) - 0.002), 0.012, ear_z))
+        node.add(ear, "mat_skin", smooth_angle=80)
 
 
-def _villager(asset_id):
-    a = Asset(asset_id, root_empty=True)
-    a.ao_dist = 0.13
-    a.ao_strength = 0.62
-    body = a.node("body")
-    head = a.node("head", origin=NECK)
-    base_head(head)
-    for name, fn in (("face_idle", face_idle), ("face_scared", face_scared), ("face_ko", face_ko)):
-        fnode = a.node(name, parent=head, origin=NECK, ao_cast=False, ao_recv=False)
-        fn(fnode)
-    gear = a.node("headgear", parent=head, origin=NECK)
-    a.meta["head_pivot_blender"] = tuple(NECK)
-    return a, body, head, gear
+def _start_villager(asset_id):
+    """A new villager with the node tree every villager has, the bare head and the three faces.
+
+    Returns (asset, body node, head node, headgear node); the caller fills in body and headgear."""
+    asset = Asset(asset_id, root_is_empty=True)
+    asset.ao_distance = 0.13
+    asset.ao_strength = 0.62
+    body = asset.add_node("body")
+    head = asset.add_node("head", origin=NECK_PIVOT)
+    add_base_head(head)
+    for name, add_face in (("face_idle", add_face_idle), ("face_scared", add_face_scared), ("face_ko", add_face_ko)):
+        face_node = asset.add_node(name, parent=head, origin=NECK_PIVOT, casts_ao=False, receives_ao=False)
+        add_face(face_node)
+    headgear = asset.add_node("headgear", parent=head, origin=NECK_PIVOT)
+    asset.meta["head_pivot_blender"] = tuple(NECK_PIVOT)
+    return asset, body, head, headgear
 
 
-def _surface_dot(node, x, z, r, mat, level=0, lift=0.0):
+def _add_torso_button(node, x, z, radius, material, detail=0, lift=0.0):
     """Small button on the front of the torso."""
-    rr = torso_r(z)
-    y = -sqrt(max(rr * rr - x * x, 0.0)) - lift
-    node.add(icosphere(r, level, scale=(1, 0.7, 1), loc=(x, y, z)), mat, smooth=80)
+    torso_radius = torso_radius_at(z)
+    y = -sqrt(max(torso_radius * torso_radius - x * x, 0.0)) - lift
+    node.add(icosphere(radius, detail, scale=(1, 0.7, 1), location=(x, y, z)), material, smooth_angle=80)
 
 
 # --------------------------------------------------------------- farmer ----
-def villager_farmer():
-    a, body, head, gear = _villager("villager_farmer")
+def _add_straw_hat(headgear):
+    """Straw hat, tilted back a little: crown, red band and a wavy brim with a painted ring."""
+    hat_matrix = Matrix.Translation((0.0, 0.012, 0.394)) @ Matrix.Rotation(radians(-10), 4, "X")
+    crown = lathe([(0.166, 0.0), (0.160, 0.05), (0.148, 0.095), (0.116, 0.128), (0.06, 0.142), (0.0, 0.145)], 16,
+                  cap_bottom=False)
+    headgear.add(crown, "mat_straw", smooth_angle=50, matrix=hat_matrix)
+    band = lathe([(0.168, 0.002), (0.176, 0.012), (0.170, 0.042), (0.160, 0.050)], 16, cap_bottom=False,
+                 cap_top=False)
+    headgear.add(band, "mat_cloth_red", smooth_angle=50, matrix=hat_matrix)
+    brim = lathe([(0.10, -0.016), (0.245, -0.020), (0.287, -0.002), (0.284, 0.010), (0.245, -0.004), (0.20, -0.006),
+                  (0.10, 0.0)], 16, cap_bottom=False, cap_top=False)
+    for vert in brim.verts:
+        radius = sqrt(vert.co.x ** 2 + vert.co.y ** 2)
+        angle = atan2(vert.co.y, vert.co.x)
+        vert.co.z += 0.012 * sin(2 * angle + 0.6) * max(0.0, (radius - 0.15) / 0.135)
+    brim.normal_update()
+    painted_ring_faces = []
+    for face in brim.faces:
+        center = face.calc_center_median()
+        radius = sqrt(center.x ** 2 + center.y ** 2)
+        if face.normal.z > 0.3 and 0.2 < radius < 0.26:
+            painted_ring_faces.append(face)
+    paint_faces(brim, painted_ring_faces, 0.88)
+    headgear.add(brim, "mat_straw", smooth_angle=50, matrix=hat_matrix)
 
-    def tf(c):
-        if c.z < -0.12:
+
+def villager_farmer():
+    asset, body, head, headgear = _start_villager("villager_farmer")
+
+    def torso_material_index_at(center):
+        if center.z < -0.12:
             return 1
-        if c.y < 0 and abs(c.x) < 0.07 and c.z < -0.03:
+        if center.y < 0 and abs(center.x) < 0.07 and center.z < -0.03:
             return 1
         return 0
 
-    base_body(body, ["mat_cloth_cream", "mat_cloth_blue"], tf, ("mat_cloth_cream",) * 2, ("mat_skin",) * 2,
-              ("mat_cloth_blue",) * 2, ("mat_shoe",) * 2)
-    for sx in (-1, 1):
-        _surface_dot(body, sx * 0.055, -0.045, 0.017, "mat_gold", 0)
+    add_base_body(body, ["mat_cloth_cream", "mat_cloth_blue"], torso_material_index_at, ("mat_cloth_cream",) * 2,
+                  ("mat_skin",) * 2, ("mat_cloth_blue",) * 2, ("mat_shoe",) * 2)
+    for x_sign in (-1, 1):
+        _add_torso_button(body, x_sign * 0.055, -0.045, 0.017, "mat_gold", 0)
         # overall straps over the shoulders
-        x = sx * 0.06
-        pts = []
+        x = x_sign * 0.06
+        strap_points = []
         for z in (-0.055, -0.02, 0.012, 0.038):
-            pts.append((x, -sqrt(max(torso_r(z) ** 2 - x * x, 0.0)) - 0.003, z))
-        pts.append((x, 0.0, 0.056))
+            strap_points.append((x, -sqrt(max(torso_radius_at(z) ** 2 - x * x, 0.0)) - 0.003, z))
+        strap_points.append((x, 0.0, 0.056))
         for z in (0.038, 0.012, -0.035, -0.09, -0.14):
-            pts.append((x, sqrt(max(torso_r(z) ** 2 - x * x, 0.0)) + 0.003, z))
-        body.add(tube(pts, 0.019, segs=4, squash=0.4, ref=(1, 0, 0)), "mat_cloth_blue", smooth=60)
-    # straw hat
-    hat_m = Matrix.Translation((0.0, 0.012, 0.394)) @ Matrix.Rotation(radians(-10), 4, "X")
-    crown = lathe([(0.166, 0.0), (0.160, 0.05), (0.148, 0.095), (0.116, 0.128), (0.06, 0.142), (0.0, 0.145)], 16,
-                  cap_bottom=False)
-    gear.add(crown, "mat_straw", smooth=50, matrix=hat_m)
-    band = lathe([(0.168, 0.002), (0.176, 0.012), (0.170, 0.042), (0.160, 0.050)], 16, cap_bottom=False,
-                 cap_top=False)
-    gear.add(band, "mat_cloth_red", smooth=50, matrix=hat_m)
-    brim = lathe([(0.10, -0.016), (0.245, -0.020), (0.287, -0.002), (0.284, 0.010), (0.245, -0.004), (0.20, -0.006),
-                  (0.10, 0.0)], 16, cap_bottom=False, cap_top=False)
-    for v in brim.verts:
-        r = sqrt(v.co.x ** 2 + v.co.y ** 2)
-        ang = atan2(v.co.y, v.co.x)
-        v.co.z += 0.012 * sin(2 * ang + 0.6) * max(0.0, (r - 0.15) / 0.135)
-    brim.normal_update()
-    rings = []
-    for f in brim.faces:
-        c = f.calc_center_median()
-        r = sqrt(c.x ** 2 + c.y ** 2)
-        if f.normal.z > 0.3 and 0.2 < r < 0.26:
-            rings.append(f)
-    paint_faces(brim, rings, 0.88)
-    gear.add(brim, "mat_straw", smooth=50, matrix=hat_m)
-    return a
+            strap_points.append((x, sqrt(max(torso_radius_at(z) ** 2 - x * x, 0.0)) + 0.003, z))
+        strap = tube(strap_points, 0.019, segments=4, squash=0.4, wide_axis=(1, 0, 0))
+        body.add(strap, "mat_cloth_blue", smooth_angle=60)
+    _add_straw_hat(headgear)
+    return asset
 
 
 # --------------------------------------------------------------- knight ----
-def villager_knight():
-    a, body, head, gear = _villager("villager_knight")
+def helmet_radius_at(z):
+    """Outer radius of the knight's helmet at height z: it narrows slightly toward the top."""
+    return 0.249 - 0.014 * (z - 0.13) / 0.345
 
-    def tf(c):
-        if -0.29 < c.z < -0.21:
-            return 1
-        if c.y < 0 and abs(c.x) < 0.07 and c.z < 0.0:
-            return 2
-        return 0
 
-    base_body(body, ["mat_metal", "mat_leather", "mat_cloth_red"], tf, ("mat_metal",) * 2, ("mat_metal_dark",) * 2,
-              ("mat_metal_dark",) * 2, ("mat_metal_dark",) * 2, hand_scale=1.06)
-    for sx in (-1, 1):
-        body.add(icosphere(0.068, 1, scale=(1.0, 1.0, 0.8), loc=(sx * 0.150, 0.0, -0.008)), "mat_metal", smooth=60)
-    _surface_dot(body, 0.0, -0.09, 0.026, "mat_gold", 0)
-    # bucket helmet with an open face
-    segs = 24
+def _add_bucket_helmet(headgear):
+    """Bucket helmet with an open face, a dark band around it and two gold rivets."""
+    segments = 24
     z_top, z_mid = 0.462, 0.435
 
-    def R(z):
-        return 0.249 - 0.014 * (z - 0.13) / 0.345
-
-    def zbot(i):
-        ang = 360.0 * i / segs
-        d = abs((ang - 270.0 + 180.0) % 360.0 - 180.0)
-        if d <= 46:
+    def rim_z(i):
+        """Height of the helmet's bottom edge at column i: cut away high around the face, with a step at the cheeks."""
+        angle_degrees = 360.0 * i / segments
+        degrees_from_front = abs((angle_degrees - 270.0 + 180.0) % 360.0 - 180.0)
+        if degrees_from_front <= 46:
             return 0.388
-        if d <= 61:
+        if degrees_from_front <= 61:
             return 0.262
         return 0.13
 
-    bm = new_bm()
-    cols = []
-    rim = []
-    for i in range(segs):
-        ang = 2 * pi * i / segs
-        zb = zbot(i)
-        col = []
+    bm = new_bmesh()
+    columns = []
+    inner_rim = []
+    for i in range(segments):
+        angle = 2 * pi * i / segments
+        bottom_z = rim_z(i)
+        column = []
         for k in range(3):
-            z = zb + (z_mid - zb) * k / 2
-            col.append(bm.verts.new((R(z) * cos(ang), R(z) * sin(ang), z)))
-        for kr, dz in ((1.0, 0.0), (0.88, 0.028), (0.60, 0.044)):       # rounded crown
-            col.append(bm.verts.new((R(z_top) * kr * cos(ang), R(z_top) * kr * sin(ang), z_top + dz)))
-        ncol = len(col)
-        cols.append(col)
-        ri = max(0.02, head_r(zb) - 0.006)
-        rim.append(bm.verts.new((ri * cos(ang), ri * sin(ang), zb)))
-    topv = bm.verts.new((0, 0, z_top + 0.05))
-    for i in range(segs):
-        j = (i + 1) % segs
-        for k in range(ncol - 1):
-            bm.faces.new((cols[i][k], cols[j][k], cols[j][k + 1], cols[i][k + 1]))
-        bm.faces.new((cols[i][ncol - 1], cols[j][ncol - 1], topv))
-        bm.faces.new((cols[j][0], cols[i][0], rim[i], rim[j]))
+            z = bottom_z + (z_mid - bottom_z) * k / 2
+            column.append(bm.verts.new((helmet_radius_at(z) * cos(angle), helmet_radius_at(z) * sin(angle), z)))
+        for radius_scale, rise in ((1.0, 0.0), (0.88, 0.028), (0.60, 0.044)):       # rounded crown
+            crown_radius = helmet_radius_at(z_top) * radius_scale
+            column.append(bm.verts.new((crown_radius * cos(angle), crown_radius * sin(angle), z_top + rise)))
+        column_height = len(column)
+        columns.append(column)
+        inner_radius = max(0.02, head_radius_at(bottom_z) - 0.006)
+        inner_rim.append(bm.verts.new((inner_radius * cos(angle), inner_radius * sin(angle), bottom_z)))
+    top_vert = bm.verts.new((0, 0, z_top + 0.05))
+    for i in range(segments):
+        j = (i + 1) % segments
+        for k in range(column_height - 1):
+            bm.faces.new((columns[i][k], columns[j][k], columns[j][k + 1], columns[i][k + 1]))
+        bm.faces.new((columns[i][column_height - 1], columns[j][column_height - 1], top_vert))
+        bm.faces.new((columns[j][0], columns[i][0], inner_rim[i], inner_rim[j]))
     bm.normal_update()
-    gear.add(bm, "mat_metal", smooth=42)
-    bandp = [(R(0.39) + 0.001, 0.388), (R(0.41) + 0.013, 0.41), (R(0.43) + 0.001, 0.432)]
-    gear.add(lathe(bandp, segs, cap_bottom=False, cap_top=False), "mat_metal_dark", smooth=30)
-    for deg in (232, 308):
-        ang = radians(deg)
-        rr = R(0.41) + 0.012
-        gear.add(icosphere(0.013, 0, loc=(rr * cos(ang), rr * sin(ang), 0.41)), "mat_gold", smooth=80)
-    # red crest running front to back, and a nasal bar: reads "knight", not "cooking pot"
-    y0, z0, ry, rz = 0.012, 0.492, 0.150, 0.100
-    poly = [(y0 - ry, z0 - 0.03), (y0 + ry, z0 - 0.03)]
+    headgear.add(bm, "mat_metal", smooth_angle=42)
+    band_profile = [(helmet_radius_at(0.39) + 0.001, 0.388), (helmet_radius_at(0.41) + 0.013, 0.41),
+                    (helmet_radius_at(0.43) + 0.001, 0.432)]
+    headgear.add(lathe(band_profile, segments, cap_bottom=False, cap_top=False), "mat_metal_dark", smooth_angle=30)
+    for degrees in (232, 308):
+        angle = radians(degrees)
+        rivet_distance = helmet_radius_at(0.41) + 0.012
+        rivet = icosphere(0.013, 0, location=(rivet_distance * cos(angle), rivet_distance * sin(angle), 0.41))
+        headgear.add(rivet, "mat_gold", smooth_angle=80)
+
+
+def _add_helmet_crest_and_nasal_bar(headgear):
+    """A red crest running front to back and a nasal bar: with them it reads "knight", not "cooking pot"."""
+    crest_y, crest_z, crest_radius_y, crest_radius_z = 0.012, 0.492, 0.150, 0.100
+    crest_outline = [(crest_y - crest_radius_y, crest_z - 0.03), (crest_y + crest_radius_y, crest_z - 0.03)]
     for k in range(9):
-        ang = pi * k / 8
-        poly.append((y0 + ry * cos(ang), z0 + rz * sin(ang) * (0.82 + 0.18 * cos(ang))))
-    crest = prism(poly, -0.017, 0.017, bottom=True)
+        angle = pi * k / 8
+        crest_outline.append((crest_y + crest_radius_y * cos(angle),
+                              crest_z + crest_radius_z * sin(angle) * (0.82 + 0.18 * cos(angle))))
+    crest = prism(crest_outline, -0.017, 0.017, cap_bottom=True)
+    # The outline is drawn as (y, z) and extruded along the prism's z: turn it so the thickness runs along x.
     crest.transform(Matrix(((0, 0, 1, 0), (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 0, 1))))
     crest.normal_update()
-    gear.add(crest, "mat_cloth_red", smooth=40)
-    yb = -(R(0.39) + 0.004)
-    bar = tube([(0, yb, 0.415), (0, yb - 0.004, 0.34), (0, yb + 0.004, 0.275)], [0.019, 0.017, 0.013], segs=4,
-               squash=0.45, ref=(1, 0, 0))
-    gear.add(bar, "mat_metal", smooth=40)
-    return a
+    headgear.add(crest, "mat_cloth_red", smooth_angle=40)
+    bar_y = -(helmet_radius_at(0.39) + 0.004)
+    bar = tube([(0, bar_y, 0.415), (0, bar_y - 0.004, 0.34), (0, bar_y + 0.004, 0.275)], [0.019, 0.017, 0.013],
+               segments=4, squash=0.45, wide_axis=(1, 0, 0))
+    headgear.add(bar, "mat_metal", smooth_angle=40)
 
 
-# ----------------------------------------------------------------- king ----
-def villager_king():
-    a, body, head, gear = _villager("villager_king")
+def villager_knight():
+    asset, body, head, headgear = _start_villager("villager_knight")
 
-    def tf(c):
-        if c.z < -0.29:
+    def torso_material_index_at(center):
+        if -0.29 < center.z < -0.21:
             return 1
-        if -0.215 < c.z < -0.14:
+        if center.y < 0 and abs(center.x) < 0.07 and center.z < 0.0:
             return 2
         return 0
 
-    base_body(body, ["mat_cloth_purple", "mat_fur", "mat_gold"], tf, ("mat_cloth_purple",) * 2, ("mat_skin",) * 2,
-              ("mat_cloth_purple",) * 2, ("mat_shoe",) * 2)
-    # fur collar
-    cz, cr, rr = 0.008, 0.114, 0.036
-    prof = [(cr + rr * cos(t), cz + rr * sin(t)) for t in (radians(d) for d in (-150, -90, -30, 30, 90, 150))]
-    body.add(lathe(prof, 12, cap_bottom=False, cap_top=False), "mat_fur", smooth=70)
-    _surface_dot(body, 0.0, -0.178, 0.024, "mat_gem_red", 0, lift=0.004)
-    # cape: thin closed shell around the back half
-    rows = [(0.008, 0.130), (-0.10, 0.205), (-0.24, 0.240), (-0.385, 0.262)]
-    ncol = 9
-    bm = new_bm()
+    add_base_body(body, ["mat_metal", "mat_leather", "mat_cloth_red"], torso_material_index_at, ("mat_metal",) * 2,
+                  ("mat_metal_dark",) * 2, ("mat_metal_dark",) * 2, ("mat_metal_dark",) * 2, hand_scale=1.06)
+    for x_sign in (-1, 1):
+        shoulder_plate = icosphere(0.068, 1, scale=(1.0, 1.0, 0.8), location=(x_sign * 0.150, 0.0, -0.008))
+        body.add(shoulder_plate, "mat_metal", smooth_angle=60)
+    _add_torso_button(body, 0.0, -0.09, 0.026, "mat_gold", 0)
+    _add_bucket_helmet(headgear)
+    _add_helmet_crest_and_nasal_bar(headgear)
+    return asset
+
+
+# ----------------------------------------------------------------- king ----
+def _add_cape(body):
+    """The cape: a thin closed shell around the back half of the body."""
+    cape_rows = [(0.008, 0.130), (-0.10, 0.205), (-0.24, 0.240), (-0.385, 0.262)]
+    column_count = 9
+    bm = new_bmesh()
     outer, inner = [], []
-    for i in range(ncol):
-        ang = radians(-8 + 196 * i / (ncol - 1))
-        co, ci = [], []
-        for (z, r) in rows:
-            wob = 1.0 + 0.035 * sin(i * 2.3) * (0.008 - z) / 0.4
-            co.append(bm.verts.new((r * wob * cos(ang), r * wob * sin(ang), z)))
-            ci.append(bm.verts.new(((r - 0.02) * wob * cos(ang), (r - 0.02) * wob * sin(ang), z)))
-        outer.append(co)
-        inner.append(ci)
-    nr = len(rows)
-    for i in range(ncol - 1):
-        for k in range(nr - 1):
+    for i in range(column_count):
+        angle = radians(-8 + 196 * i / (column_count - 1))
+        outer_column, inner_column = [], []
+        for (z, r) in cape_rows:
+            wobble = 1.0 + 0.035 * sin(i * 2.3) * (0.008 - z) / 0.4
+            outer_column.append(bm.verts.new((r * wobble * cos(angle), r * wobble * sin(angle), z)))
+            inner_column.append(bm.verts.new(((r - 0.02) * wobble * cos(angle), (r - 0.02) * wobble * sin(angle), z)))
+        outer.append(outer_column)
+        inner.append(inner_column)
+    row_count = len(cape_rows)
+    last_row, last_column = row_count - 1, column_count - 1
+    for i in range(column_count - 1):
+        for k in range(row_count - 1):
             bm.faces.new((outer[i][k + 1], outer[i + 1][k + 1], outer[i + 1][k], outer[i][k]))
             bm.faces.new((inner[i][k], inner[i + 1][k], inner[i + 1][k + 1], inner[i][k + 1]))
+        # the top and bottom edges join the outer skin to the inner one
         bm.faces.new((outer[i][0], outer[i + 1][0], inner[i + 1][0], inner[i][0]))
-        bm.faces.new((outer[i + 1][nr - 1], outer[i][nr - 1], inner[i][nr - 1], inner[i + 1][nr - 1]))
-    for k in range(nr - 1):
+        bm.faces.new((outer[i + 1][last_row], outer[i][last_row], inner[i][last_row], inner[i + 1][last_row]))
+    # and so do the two side edges
+    for k in range(row_count - 1):
         bm.faces.new((outer[0][k], outer[0][k + 1], inner[0][k + 1], inner[0][k]))
-        bm.faces.new((outer[ncol - 1][k + 1], outer[ncol - 1][k], inner[ncol - 1][k], inner[ncol - 1][k + 1]))
+        bm.faces.new((outer[last_column][k + 1], outer[last_column][k], inner[last_column][k],
+                      inner[last_column][k + 1]))
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
-    body.add(bm, "mat_cloth_red", smooth=50)
-    # crown
-    cm = Matrix.Translation((0.0, 0.006, 0.392)) @ Matrix.Rotation(radians(-5), 4, "X") \
+    body.add(bm, "mat_cloth_red", smooth_angle=50)
+
+
+def _add_crown(headgear):
+    """Gold crown with points and balls, a red cap inside, a fur rim and three gems."""
+    crown_matrix = Matrix.Translation((0.0, 0.006, 0.392)) @ Matrix.Rotation(radians(-5), 4, "X") \
         @ Matrix.Rotation(radians(5), 4, "Y") @ Matrix.Diagonal((1.05, 1.05, 1.0, 1.0))
-    n = 12
-    bm = new_bm()
-    ob, ot, ib, it = [], [], [], []
-    for i in range(n):
-        ang = radians(-90 + 360.0 * i / n)
-        zt = 0.128 if i % 2 == 0 else 0.062
-        for lst, r, z in ((ob, 0.150, 0.0), (ot, 0.174, zt), (ib, 0.130, 0.0), (it, 0.152, zt)):
-            lst.append(bm.verts.new((r * cos(ang), r * sin(ang), z)))
-    for i in range(n):
-        j = (i + 1) % n
-        bm.faces.new((ob[i], ob[j], ot[j], ot[i]))
-        bm.faces.new((ib[j], ib[i], it[i], it[j]))
-        bm.faces.new((ot[i], ot[j], it[j], it[i]))
+    point_count = 12
+    bm = new_bmesh()
+    outer_bottom, outer_top, inner_bottom, inner_top = [], [], [], []
+    for i in range(point_count):
+        angle = radians(-90 + 360.0 * i / point_count)
+        top_z = 0.128 if i % 2 == 0 else 0.062
+        for ring, radius, z in ((outer_bottom, 0.150, 0.0), (outer_top, 0.174, top_z), (inner_bottom, 0.130, 0.0),
+                                (inner_top, 0.152, top_z)):
+            ring.append(bm.verts.new((radius * cos(angle), radius * sin(angle), z)))
+    for i in range(point_count):
+        j = (i + 1) % point_count
+        bm.faces.new((outer_bottom[i], outer_bottom[j], outer_top[j], outer_top[i]))
+        bm.faces.new((inner_bottom[j], inner_bottom[i], inner_top[i], inner_top[j]))
+        bm.faces.new((outer_top[i], outer_top[j], inner_top[j], inner_top[i]))
     bm.normal_update()
-    gear.add(bm, "mat_gold", smooth=25, matrix=cm)
-    for i in range(0, n, 2):
-        ang = radians(-90 + 360.0 * i / n)
-        gear.add(icosphere(0.021, 0, loc=(0.163 * cos(ang), 0.163 * sin(ang), 0.14)), "mat_gold", smooth=80,
-                 matrix=cm)
-    gear.add(lathe([(0.146, 0.02), (0.132, 0.075), (0.085, 0.108), (0.0, 0.118)], 12, cap_bottom=False),
-             "mat_cloth_red", smooth=60, matrix=cm)
-    gear.add(lathe([(0.146, -0.024), (0.174, -0.014), (0.179, 0.012), (0.164, 0.030), (0.148, 0.030)], 12,
-                   cap_bottom=False, cap_top=False), "mat_fur", smooth=60, matrix=cm)
-    for deg, mat in ((-90, "mat_gem_red"), (-30, "mat_gem_blue"), (-150, "mat_gem_blue")):
-        ang = radians(deg)
+    headgear.add(bm, "mat_gold", smooth_angle=25, matrix=crown_matrix)
+    for i in range(0, point_count, 2):
+        angle = radians(-90 + 360.0 * i / point_count)
+        ball = icosphere(0.021, 0, location=(0.163 * cos(angle), 0.163 * sin(angle), 0.14))
+        headgear.add(ball, "mat_gold", smooth_angle=80, matrix=crown_matrix)
+    headgear.add(lathe([(0.146, 0.02), (0.132, 0.075), (0.085, 0.108), (0.0, 0.118)], 12, cap_bottom=False),
+                 "mat_cloth_red", smooth_angle=60, matrix=crown_matrix)
+    headgear.add(lathe([(0.146, -0.024), (0.174, -0.014), (0.179, 0.012), (0.164, 0.030), (0.148, 0.030)], 12,
+                       cap_bottom=False, cap_top=False), "mat_fur", smooth_angle=60, matrix=crown_matrix)
+    for degrees, material in ((-90, "mat_gem_red"), (-30, "mat_gem_blue"), (-150, "mat_gem_blue")):
+        angle = radians(degrees)
         gem = lathe([(0.0, -0.022), (0.016, 0.0), (0.0, 0.022)], 4)
-        xform(gem, loc=(0.168 * cos(ang), 0.168 * sin(ang), 0.066), rot=(0, 0, deg + 90), scale=(1, 0.6, 1))
-        gear.add(gem, mat, smooth="flat", matrix=cm)
-    return a
+        transform_mesh(gem, location=(0.168 * cos(angle), 0.168 * sin(angle), 0.066),
+                       rotation_degrees=(0, 0, degrees + 90), scale=(1, 0.6, 1))
+        headgear.add(gem, material, smooth_angle="flat", matrix=crown_matrix)
+
+
+def villager_king():
+    asset, body, head, headgear = _start_villager("villager_king")
+
+    def torso_material_index_at(center):
+        if center.z < -0.29:
+            return 1
+        if -0.215 < center.z < -0.14:
+            return 2
+        return 0
+
+    add_base_body(body, ["mat_cloth_purple", "mat_fur", "mat_gold"], torso_material_index_at,
+                  ("mat_cloth_purple",) * 2, ("mat_skin",) * 2, ("mat_cloth_purple",) * 2, ("mat_shoe",) * 2)
+    # fur collar
+    collar_z, collar_radius, fur_radius = 0.008, 0.114, 0.036
+    profile = [(collar_radius + fur_radius * cos(radians(degrees)), collar_z + fur_radius * sin(radians(degrees)))
+               for degrees in (-150, -90, -30, 30, 90, 150)]
+    body.add(lathe(profile, 12, cap_bottom=False, cap_top=False), "mat_fur", smooth_angle=70)
+    _add_torso_button(body, 0.0, -0.178, 0.024, "mat_gem_red", 0, lift=0.004)
+    _add_cape(body)
+    _add_crown(headgear)
+    return asset
 
 
 # --------------------------------------------------------------- jester ----
 def villager_jester():
-    a, body, head, gear = _villager("villager_jester")
-    T, Y = "mat_cloth_teal", "mat_cloth_yellow"
-    base_body(body, [T, Y], lambda c: 0 if c.x < 0 else 1, (Y, T), ("mat_skin",) * 2, (Y, T), (T, Y),
-              foot_len=1.22)
+    asset, body, head, headgear = _start_villager("villager_jester")
+    teal, yellow = "mat_cloth_teal", "mat_cloth_yellow"
+    add_base_body(body, [teal, yellow], lambda center: 0 if center.x < 0 else 1, (yellow, teal), ("mat_skin",) * 2,
+                  (yellow, teal), (teal, yellow), foot_length=1.22)
 
-    # zigzag ruff collar
-    def rf(ang, z, r):
-        if r < 0.12:
-            return r
-        idx = int(round(ang / (2 * pi / 16)))
-        return 0.205 if idx % 2 == 0 else 0.135
+    # zigzag ruff collar: the outer edge alternates between long and short points
+    def zigzag_radius(angle, z, radius):
+        if radius < 0.12:
+            return radius
+        point_index = int(round(angle / (2 * pi / 16)))
+        return 0.205 if point_index % 2 == 0 else 0.135
 
-    ruff = lathe([(0.088, -0.018), (0.2, -0.010), (0.088, 0.046)], 16, cap_bottom=False, cap_top=False, rfunc=rf,
-                 phase=pi / 16 * 0)
-    for f in ruff.faces:
-        c = f.calc_center_median()
-        ang = atan2(c.y, c.x) % (2 * pi)
-        f.material_index = int((ang + pi / 16) / (2 * pi / 8)) % 2
-    body.add(ruff, ["mat_cloth_red", "mat_fur"], smooth=30)
-    _surface_dot(body, 0.0, -0.07, 0.022, "mat_gold", 0, lift=0.004)
-    _surface_dot(body, 0.0, -0.16, 0.022, "mat_gold", 0, lift=0.004)
-    _surface_dot(body, 0.0, -0.25, 0.022, "mat_gold", 0, lift=0.004)
+    ruff = lathe([(0.088, -0.018), (0.2, -0.010), (0.088, 0.046)], 16, cap_bottom=False, cap_top=False,
+                 modulate_radius=zigzag_radius, start_angle_radians=pi / 16 * 0)
+    for face in ruff.faces:
+        center = face.calc_center_median()
+        angle = atan2(center.y, center.x) % (2 * pi)
+        face.material_index = int((angle + pi / 16) / (2 * pi / 8)) % 2
+    body.add(ruff, ["mat_cloth_red", "mat_fur"], smooth_angle=30)
+    _add_torso_button(body, 0.0, -0.07, 0.022, "mat_gold", 0, lift=0.004)
+    _add_torso_button(body, 0.0, -0.16, 0.022, "mat_gold", 0, lift=0.004)
+    _add_torso_button(body, 0.0, -0.25, 0.022, "mat_gold", 0, lift=0.004)
     # two point cap
-    zs = [0.388, 0.412, 0.436]
-    prof = [(head_r(z) + 0.014, z) for z in zs] + [(0.0, 0.466)]
-    cap = lathe(prof, 16, cap_bottom=False)
-    for f in cap.faces:
-        f.material_index = 0 if f.calc_center_median().x < 0 else 1
-    gear.add(cap, [Y, T], smooth=60)
-    zr = 0.392
-    rb = head_r(zr) + 0.012
-    gear.add(lathe([(rb - 0.006, zr - 0.02), (rb + 0.016, zr), (rb - 0.006, zr + 0.02)], 16, cap_bottom=False,
-                   cap_top=False), "mat_cloth_red", smooth=60)
-    for sx, mat in ((-1, Y), (1, T)):
-        horn = tube([(sx * 0.06, 0, 0.42), (sx * 0.145, 0, 0.497), (sx * 0.212, 0, 0.532), (sx * 0.258, -0.01, 0.512),
-                     (sx * 0.272, -0.02, 0.474)], [0.078, 0.063, 0.046, 0.031, 0.018], segs=8, ref=(0, 1, 0))
-        gear.add(horn, mat, smooth=60)
-        gear.add(icosphere(0.026, 1, loc=(sx * 0.268, -0.022, 0.449)), "mat_gold", smooth=80)
-    return a
+    cap_heights = [0.388, 0.412, 0.436]
+    profile = [(head_radius_at(z) + 0.014, z) for z in cap_heights] + [(0.0, 0.466)]
+    cap = lathe(profile, 16, cap_bottom=False)
+    for face in cap.faces:
+        face.material_index = 0 if face.calc_center_median().x < 0 else 1
+    headgear.add(cap, [yellow, teal], smooth_angle=60)
+    rim_z = 0.392
+    rim_radius = head_radius_at(rim_z) + 0.012
+    rim = lathe([(rim_radius - 0.006, rim_z - 0.02), (rim_radius + 0.016, rim_z), (rim_radius - 0.006, rim_z + 0.02)],
+                16, cap_bottom=False, cap_top=False)
+    headgear.add(rim, "mat_cloth_red", smooth_angle=60)
+    for x_sign, material in ((-1, yellow), (1, teal)):
+        horn = tube([(x_sign * 0.06, 0, 0.42), (x_sign * 0.145, 0, 0.497), (x_sign * 0.212, 0, 0.532),
+                     (x_sign * 0.258, -0.01, 0.512), (x_sign * 0.272, -0.02, 0.474)],
+                    [0.078, 0.063, 0.046, 0.031, 0.018], segments=8, wide_axis=(0, 1, 0))
+        headgear.add(horn, material, smooth_angle=60)
+        headgear.add(icosphere(0.026, 1, location=(x_sign * 0.268, -0.022, 0.449)), "mat_gold", smooth_angle=80)
+    return asset
 
 
 GENERATORS = [villager_farmer, villager_knight, villager_king, villager_jester]

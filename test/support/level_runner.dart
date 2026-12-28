@@ -14,15 +14,15 @@
 //     //    villagers vulnerable, and reports drift, sleep and any knock-out.
 //     final stability = await runner.checkStability();
 //     print(stability);                 // one readable paragraph
-//     expect(stability.stable, isTrue, reason: '$stability');
+//     expect(stability.isStable, isTrue, reason: '$stability');
 //
 //     // 2. Fire. Yaw 0 is straight downrange, positive is to the right (+X);
 //     //    pitch is elevation in degrees; power is the pull, 0 to 1.
-//     final shot = await runner.fire(yaw: -3, pitch: 20, power: 0.62);
+//     final shot = await runner.fire(yawDeg: -3, pitchDeg: 20, power: 0.62);
 //     print(shot);                      // knock-outs, blocks moved, time...
 //
 //     // Or let the runner work out the pull that lands on a point:
-//     final second = await runner.fireAt(vm.Vector3(5, 1.5, -26), pitch: 14);
+//     final second = await runner.fireAt(vm.Vector3(5, 1.5, -26), pitchDeg: 14);
 //
 //     print(runner.summary());          // the whole game so far
 //     runner.dispose();
@@ -76,7 +76,7 @@ class StabilityReport {
     required this.maxSink,
     required this.maxTiltDegrees,
     required this.maxSpeed,
-    required this.worst,
+    required this.worstBody,
     required this.knockouts,
     required this.allAsleep,
     required this.driftTolerance,
@@ -106,14 +106,14 @@ class StabilityReport {
   final double maxSpeed;
 
   /// Which body drifted or tilted the most.
-  final String worst;
+  final String worstBody;
   final List<Knockout> knockouts;
   final bool allAsleep;
   final double driftTolerance;
   final double sinkTolerance;
   final double tiltToleranceDegrees;
 
-  bool get stable =>
+  bool get isStable =>
       maxDrift <= driftTolerance &&
       maxSink <= sinkTolerance &&
       maxTiltDegrees <= tiltToleranceDegrees &&
@@ -122,12 +122,12 @@ class StabilityReport {
 
   @override
   String toString() =>
-      '[$levelId] ${stable ? 'STABLE' : 'UNSTABLE'}: '
+      '[$levelId] ${isStable ? 'STABLE' : 'UNSTABLE'}: '
       'ready after ${settleInSeconds.toStringAsFixed(2)}s, then watched '
       '${seconds.toStringAsFixed(1)}s; max sideways drift '
       '${(maxDrift * 1000).toStringAsFixed(1)} mm, max sink '
       '${(maxSink * 1000).toStringAsFixed(1)} mm, max tilt '
-      '${maxTiltDegrees.toStringAsFixed(2)} deg (worst: $worst), top speed '
+      '${maxTiltDegrees.toStringAsFixed(2)} deg (worst: $worstBody), top speed '
       '${maxSpeed.toStringAsFixed(3)} m/s, '
       '${allAsleep ? 'all asleep' : 'STILL AWAKE'}, '
       '${knockouts.isEmpty ? 'nobody hurt' : 'HURT: ${knockouts.join('; ')}'}';
@@ -137,13 +137,13 @@ class ShotReport {
   ShotReport({
     required this.shotNumber,
     required this.aim,
-    required this.fired,
+    required this.wasFired,
     required this.knockouts,
     required this.villagersRemaining,
     required this.blocksDisplaced,
     required this.blocksBroken,
     required this.rockHitSomething,
-    required this.timeToRest,
+    required this.secondsToRest,
     required this.score,
     required this.phase,
     required this.result,
@@ -153,7 +153,7 @@ class ShotReport {
   final SlingAim aim;
 
   /// False when the sim refused the shot (not ready, or out of rocks).
-  final bool fired;
+  final bool wasFired;
 
   /// Knock-outs caused by this shot.
   final List<Knockout> knockouts;
@@ -168,7 +168,7 @@ class ShotReport {
 
   /// Simulated seconds from release until the game allowed the next shot
   /// (or declared the result).
-  final double timeToRest;
+  final double secondsToRest;
 
   /// Running score after this shot (the final score once [result] is set).
   final int score;
@@ -184,24 +184,25 @@ class ShotReport {
   String toString() {
     final buffer = StringBuffer()
       ..write('shot $shotNumber $aim: ')
-      ..write(fired ? '' : 'NOT FIRED (${phase.name}) ')
+      ..write(wasFired ? '' : 'NOT FIRED (${phase.name}) ')
       ..write(rockHitSomething ? '' : 'missed everything, ')
       ..write('${knockouts.length} knocked out')
       ..write(
         knockouts.isEmpty
             ? ''
-            : ' (${knockouts.map((k) => '#${k.villager} ${k.cause.name}').join(', ')})',
+            : ' (${knockouts.map((knockout) => '#${knockout.villagerIndex} ${knockout.cause.name}').join(', ')})',
       )
       ..write(', $villagersRemaining left, $blocksDisplaced blocks displaced, ')
       ..write(
-        '$blocksBroken broken, rest after ${timeToRest.toStringAsFixed(2)}s, ',
+        '$blocksBroken broken, rest after ${secondsToRest.toStringAsFixed(2)}s, ',
       )
       ..write('score $score, now ${phase.name}');
-    final r = result;
-    if (r != null) {
+    final levelResult = result;
+    if (levelResult != null) {
       buffer.write(
-        ' => ${r.cleared ? 'CLEARED' : 'FAILED'} with ${r.shotsUsed}/${r.shotsAllowed} '
-        'rocks, ${r.stars} stars, ${r.score} points',
+        ' => ${levelResult.cleared ? 'CLEARED' : 'FAILED'} with '
+        '${levelResult.shotsUsed}/${levelResult.shotsAllowed} '
+        'rocks, ${levelResult.stars} stars, ${levelResult.score} points',
       );
     }
     return buffer.toString();
@@ -222,8 +223,88 @@ class LevelReport {
   String toString() => [stability, ...shots].join('\n');
 }
 
+/// How far the bodies of a level have moved from where its spec put them:
+/// the running maxima that [LevelRunner.checkStability] reports.
+class _MovementFromSpec {
+  _MovementFromSpec({
+    required this.driftTolerance,
+    required this.sinkTolerance,
+    required this.tiltToleranceDegrees,
+  });
+
+  final double driftTolerance;
+  final double sinkTolerance;
+  final double tiltToleranceDegrees;
+
+  double maxDrift = 0.0;
+  double maxSink = 0.0;
+  double maxTiltDegrees = 0.0;
+  bool allAsleep = true;
+
+  /// Which body moved the most, and by how much.
+  String worstBody = 'nothing moved';
+
+  /// How badly the [worstBody] moved: its drift, sink and tilt, each as a
+  /// fraction of its tolerance, added up.
+  double _worstSeverity = 0.0;
+
+  /// Takes in one body: where the spec put it and where it is now.
+  void measure({
+    required String name,
+    required vm.Vector3 specPosition,
+    required vm.Quaternion specRotation,
+    required vm.Vector3 position,
+    required vm.Quaternion rotation,
+    required bool isAsleep,
+  }) {
+    final dx = position.x - specPosition.x;
+    final dz = position.z - specPosition.z;
+    final drift = math.sqrt(dx * dx + dz * dz);
+    final sink = (position.y - specPosition.y).abs();
+    final tiltDegrees = _turnBetweenDegrees(specRotation, rotation);
+    maxDrift = math.max(maxDrift, drift);
+    maxSink = math.max(maxSink, sink);
+    maxTiltDegrees = math.max(maxTiltDegrees, tiltDegrees);
+    final severity =
+        drift / driftTolerance +
+        sink / sinkTolerance +
+        tiltDegrees / tiltToleranceDegrees;
+    if (severity > _worstSeverity) {
+      _worstSeverity = severity;
+      worstBody =
+          '$name drift ${(drift * 1000).toStringAsFixed(1)} mm, '
+          'sink ${(sink * 1000).toStringAsFixed(1)} mm, '
+          'tilt ${tiltDegrees.toStringAsFixed(2)} deg';
+    }
+    if (!isAsleep) allAsleep = false;
+  }
+
+  /// Takes in a body that no longer exists: nothing can have moved more.
+  void recordDestroyed(String name) {
+    maxDrift = double.infinity;
+    worstBody = '$name was destroyed';
+    _worstSeverity = double.infinity;
+  }
+
+  /// The angle of the single turn that takes [from] to [to], in degrees.
+  static double _turnBetweenDegrees(vm.Quaternion from, vm.Quaternion to) {
+    // The dot product of two rotations is the cosine of half the angle
+    // between them. Its sign means nothing (q and -q are the same turn), and
+    // rounding can push it a hair past 1, where acos has no answer.
+    final cosHalfAngle =
+        (from.x * to.x + from.y * to.y + from.z * to.z + from.w * to.w)
+            .abs()
+            .clamp(0.0, 1.0);
+    return 2 * math.acos(cosHalfAngle) * 180 / math.pi;
+  }
+}
+
 class LevelRunner {
   LevelRunner._(this.spec, this.physics, this.sim, this.stepsPerFrame);
+
+  /// [checkStability] reads the speeds of the bodies on one step in this
+  /// many.
+  static const int _stepsBetweenSpeedSamples = 6;
 
   /// What [stepsPerFrame] is when a test does not say: one, unless the run
   /// was started with `--dart-define=STEPS_PER_FRAME=2`, which puts a whole
@@ -392,125 +473,104 @@ class LevelRunner {
       // Speeds and sleep come straight from the solver, so sampling them in
       // the middle of a frame is fine.
       if (_stepOnce()) await physics.pump();
-      if (i % 6 != 0) continue;
-      for (final block in sim.blocks) {
-        if (!block.alive || block.body.isSleeping) continue;
-        maxSpeed = math.max(maxSpeed, block.body.linearVelocity.length);
-      }
-      for (final villager in sim.villagers) {
-        if (!villager.isStanding || villager.body.isSleeping) continue;
-        maxSpeed = math.max(maxSpeed, villager.body.linearVelocity.length);
-      }
+      if (i % _stepsBetweenSpeedSamples != 0) continue;
+      maxSpeed = math.max(maxSpeed, _fastestAwakeBodySpeed());
     }
     // The knock-outs reported below come from collision events.
     await _endFrame();
-    var maxDrift = 0.0;
-    var maxSink = 0.0;
-    var maxTilt = 0.0;
-    var worst = 'nothing moved';
-    var worstScore = 0.0;
-    var allAsleep = true;
-    void measure(
-      String name,
-      vm.Vector3 specPosition,
-      vm.Quaternion specRotation,
-      vm.Vector3 position,
-      vm.Quaternion rotation,
-      bool asleep,
-    ) {
-      final dx = position.x - specPosition.x;
-      final dz = position.z - specPosition.z;
-      final drift = math.sqrt(dx * dx + dz * dz);
-      final sink = (position.y - specPosition.y).abs();
-      final dot =
-          (specRotation.x * rotation.x +
-                  specRotation.y * rotation.y +
-                  specRotation.z * rotation.z +
-                  specRotation.w * rotation.w)
-              .abs()
-              .clamp(0.0, 1.0);
-      final tilt = 2 * math.acos(dot) * 180 / math.pi;
-      maxDrift = math.max(maxDrift, drift);
-      maxSink = math.max(maxSink, sink);
-      maxTilt = math.max(maxTilt, tilt);
-      final score =
-          drift / driftTolerance +
-          sink / sinkTolerance +
-          tilt / tiltToleranceDegrees;
-      if (score > worstScore) {
-        worstScore = score;
-        worst =
-            '$name drift ${(drift * 1000).toStringAsFixed(1)} mm, '
-            'sink ${(sink * 1000).toStringAsFixed(1)} mm, '
-            'tilt ${tilt.toStringAsFixed(2)} deg';
-      }
-      if (!asleep) allAsleep = false;
-    }
 
-    for (final block in sim.blocks) {
-      if (!block.alive) {
-        maxDrift = double.infinity;
-        worst = 'block ${block.index} (${block.kind.name}) was destroyed';
-        worstScore = double.infinity;
-        continue;
-      }
-      final (position, rotation) = block.body.readSimulationPose();
-      measure(
-        'block ${block.index} (${block.kind.name})',
-        block.spec.position,
-        block.spec.rotation,
-        position,
-        rotation,
-        block.body.isSleeping,
-      );
-    }
-    for (final villager in sim.villagers) {
-      if (villager.state == VillagerState.gone) continue;
-      final (position, rotation) = villager.body.readSimulationPose();
-      final yaw = vm.Quaternion.axisAngle(
-        vm.Vector3(0, 1, 0),
-        villager.spec.yawDegrees * math.pi / 180,
-      );
-      measure(
-        'villager ${villager.index} (${villager.spec.kind.name})',
-        villager.spec.position,
-        yaw,
-        position,
-        rotation,
-        villager.body.isSleeping,
-      );
-    }
+    final movement = _MovementFromSpec(
+      driftTolerance: driftTolerance,
+      sinkTolerance: sinkTolerance,
+      tiltToleranceDegrees: tiltToleranceDegrees,
+    );
+    _measureBlocks(movement);
+    _measureVillagers(movement);
     return StabilityReport(
       levelId: spec.id,
       seconds: seconds,
       settleInSeconds: _settleInSeconds,
-      maxDrift: maxDrift,
-      maxSink: maxSink,
-      maxTiltDegrees: maxTilt,
+      maxDrift: movement.maxDrift,
+      maxSink: movement.maxSink,
+      maxTiltDegrees: movement.maxTiltDegrees,
       maxSpeed: maxSpeed,
-      worst: worst,
+      worstBody: movement.worstBody,
       knockouts: List.of(sim.knockouts),
-      allAsleep: allAsleep,
+      allAsleep: movement.allAsleep,
       driftTolerance: driftTolerance,
       sinkTolerance: sinkTolerance,
       tiltToleranceDegrees: tiltToleranceDegrees,
     );
   }
 
+  /// The speed of the fastest block or villager that is in play and awake
+  /// (zero when everything sleeps).
+  double _fastestAwakeBodySpeed() {
+    var fastest = 0.0;
+    for (final block in sim.blocks) {
+      if (!block.alive || block.body.isSleeping) continue;
+      fastest = math.max(fastest, block.body.linearVelocity.length);
+    }
+    for (final villager in sim.villagers) {
+      if (!villager.isStanding || villager.body.isSleeping) continue;
+      fastest = math.max(fastest, villager.body.linearVelocity.length);
+    }
+    return fastest;
+  }
+
+  void _measureBlocks(_MovementFromSpec movement) {
+    for (final block in sim.blocks) {
+      final name = 'block ${block.index} (${block.kind.name})';
+      if (!block.alive) {
+        movement.recordDestroyed(name);
+        continue;
+      }
+      final (position, rotation) = block.body.readSimulationPose();
+      movement.measure(
+        name: name,
+        specPosition: block.spec.position,
+        specRotation: block.spec.rotation,
+        position: position,
+        rotation: rotation,
+        isAsleep: block.body.isSleeping,
+      );
+    }
+  }
+
+  void _measureVillagers(_MovementFromSpec movement) {
+    for (final villager in sim.villagers) {
+      if (villager.state == VillagerState.gone) continue;
+      final (position, rotation) = villager.body.readSimulationPose();
+      // A villager's spec gives only the way it faces: a turn about +Y.
+      final specRotation = vm.Quaternion.axisAngle(
+        vm.Vector3(0, 1, 0),
+        villager.spec.yawDegrees * math.pi / 180,
+      );
+      movement.measure(
+        name: 'villager ${villager.index} (${villager.spec.kind.name})',
+        specPosition: villager.spec.position,
+        specRotation: specRotation,
+        position: position,
+        rotation: rotation,
+        isAsleep: villager.body.isSleeping,
+      );
+    }
+  }
+
   /// Fires one rock and runs until the next shot is allowed or the level
   /// is decided. [yaw] and [pitch] are degrees, [power] is 0 to 1.
   Future<ShotReport> fire({
-    double yaw = 0,
-    double pitch = 20,
+    double yawDeg = 0,
+    double pitchDeg = 20,
     required double power,
-  }) => fireAim(SlingAim(yawDeg: yaw, pitchDeg: pitch, power: power));
+  }) => fireAim(SlingAim(yawDeg: yawDeg, pitchDeg: pitchDeg, power: power));
 
   /// Fires so that the rock's free flight passes through [target].
   /// Throws when no pull reaches it at this [pitch].
-  Future<ShotReport> fireAt(vm.Vector3 target, {double pitch = 20}) {
-    final aim = Sling.aimAt(target, pitchDeg: pitch);
+  Future<ShotReport> fireAt(vm.Vector3 target, {double pitchDeg = 20}) {
+    final aim = Sling.aimAt(target, pitchDeg: pitchDeg);
     if (aim == null) {
-      throw ArgumentError('No pull reaches $target at pitch $pitch');
+      throw ArgumentError('No pull reaches $target at pitch $pitchDeg');
     }
     return fireAim(aim);
   }
@@ -525,27 +585,29 @@ class LevelRunner {
       Sling.velocity(aim),
       power: aim.power,
     );
-    var hit = false;
+    var rockHitSomething = false;
     if (fired) {
       final rock = sim.rock;
       await runUntil(() {
-        if (rock != null && rock.hasHit) hit = true;
-        return sim.phase != SimPhase.flying && sim.phase != SimPhase.settling;
+        if (rock != null && rock.hasHit) rockHitSomething = true;
+        final isShotStillPlayingOut =
+            sim.phase == SimPhase.flying || sim.phase == SimPhase.settling;
+        return !isShotStillPlayingOut;
       }, maxSeconds: 40);
       // runUntil may have delivered the last step's events after it last
       // asked, when that step left a frame part-way.
-      if (rock != null && rock.hasHit) hit = true;
+      if (rock != null && rock.hasHit) rockHitSomething = true;
     }
     final report = ShotReport(
       shotNumber: sim.shotsUsed,
       aim: aim,
-      fired: fired,
+      wasFired: fired,
       knockouts: sim.knockouts.sublist(knockoutsBefore),
       villagersRemaining: sim.villagersRemaining,
       blocksDisplaced: fired ? sim.countDisplacedBlocks() : 0,
       blocksBroken: sim.glassBroken + sim.tntDetonated - brokenBefore,
-      rockHitSomething: hit,
-      timeToRest: sim.time - start,
+      rockHitSomething: rockHitSomething,
+      secondsToRest: sim.time - start,
       score: sim.result?.score ?? sim.score,
       phase: sim.phase,
       result: sim.result,

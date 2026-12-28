@@ -32,7 +32,8 @@ vm.Vector3 _flightPoint(SlingAim aim, double seconds) {
 }
 
 /// How close the flight of [aim] comes to [target] before it lands.
-double _closest(SlingAim aim, vm.Vector3 target) {
+double _closestApproach(SlingAim aim, vm.Vector3 target) {
+  // Six seconds of flight, a hundredth of a second apart.
   final points = List.generate(600, (_) => vm.Vector3.zero());
   Sling.trajectory(
     Sling.pouchPosition(_rest, aim),
@@ -40,12 +41,13 @@ double _closest(SlingAim aim, vm.Vector3 target) {
     0.01,
     points,
   );
-  var best = double.infinity;
-  for (final p in points) {
-    if (p.y < 0) break;
-    best = math.min(best, p.distanceTo(target));
+  var closest = double.infinity;
+  for (final point in points) {
+    final hasLanded = point.y < 0;
+    if (hasLanded) break;
+    closest = math.min(closest, point.distanceTo(target));
   }
-  return best;
+  return closest;
 }
 
 /// The weakest pull (to a hundredth) whose arc passes through [target].
@@ -56,7 +58,8 @@ double? _weakestPull(vm.Vector3 target) {
   return null;
 }
 
-LevelSpec _tiny(
+/// A level of just these things, in front of the slingshot.
+LevelSpec _tinyLevel(
   List<BlockSpec> blocks,
   List<VillagerSpec> villagers, {
   List<StaticSpec> statics = const [],
@@ -72,12 +75,12 @@ LevelSpec _tiny(
   focus: vm.Vector3(0, 1, -20),
 );
 
-VillagerSpec _villager(double x, double y, double z) =>
+VillagerSpec _villagerAt(double x, double y, double z) =>
     VillagerSpec(VillagerKind.farmer, vm.Vector3(x, y, z));
 
 /// The target zone: near, middle and far, left to right, from the ground to
 /// the top of a tall structure.
-Iterable<vm.Vector3> _zone() sync* {
+Iterable<vm.Vector3> _targetZone() sync* {
   for (final z in [-18.0, -26.0, -34.0]) {
     for (final x in [-8.0, 0.0, 8.0]) {
       for (final y in [0.3, 3.0, 8.0]) {
@@ -90,7 +93,7 @@ Iterable<vm.Vector3> _zone() sync* {
 void main() {
   group('the solver', () {
     test('the arc passes through the aim point at every pull that reaches', () {
-      for (final target in _zone()) {
+      for (final target in _targetZone()) {
         var reached = 0;
         for (var power = 0.0; power <= 1.0001; power += 0.025) {
           final solved = Sling.solve(target, power);
@@ -117,7 +120,7 @@ void main() {
     });
 
     test('more pull is a flatter, faster shot; less is a lob', () {
-      for (final target in _zone()) {
+      for (final target in _targetZone()) {
         final weakest = _weakestPull(target)!;
         var lastPitch = double.infinity;
         var lastSeconds = double.infinity;
@@ -142,7 +145,7 @@ void main() {
       // It does swing quickly just as the pull becomes enough (near its
       // longest reach a rock's range hardly depends on the elevation), but
       // it is one continuous sweep: finer steps, smaller changes.
-      for (final target in _zone()) {
+      for (final target in _targetZone()) {
         var last = Sling.solve(target, 0).pitchDeg;
         for (var power = 0.0001; power <= 1.00001; power += 0.0001) {
           final pitch = Sling.solve(target, power).pitchDeg;
@@ -157,7 +160,7 @@ void main() {
     });
 
     test('too weak a pull falls short, on the arc that gets closest', () {
-      for (final target in _zone()) {
+      for (final target in _targetZone()) {
         final weakest = _weakestPull(target)!;
         expect(weakest, greaterThan(Tuning.cancelPull), reason: '$target');
         for (final power in [0.0, weakest * 0.5, weakest - 0.02]) {
@@ -167,42 +170,47 @@ void main() {
           // The arc shown ends on the ground, before the target.
           final end = _flightPoint(solved.aim, solved.flightSeconds);
           expect(end.y, closeTo(rockRadius, 0.002), reason: who);
-          final gone = math.sqrt(
+          // Distances over the ground from the pouch's rest.
+          final distanceFlown = math.sqrt(
             math.pow(end.x - _rest.x, 2) + math.pow(end.z - _rest.z, 2),
           );
-          final wanted = math.sqrt(
+          final distanceToTarget = math.sqrt(
             math.pow(target.x - _rest.x, 2) + math.pow(target.z - _rest.z, 2),
           );
           if (target.y < 1) {
-            expect(gone, lessThan(wanted), reason: who);
+            expect(distanceFlown, lessThan(distanceToTarget), reason: who);
           } else {
             // A raised target is missed underneath: by the time the rock
             // is that far out, if it ever is, it is below it.
-            final there = _flightPoint(
+            final speedOverGround =
+                Sling.speed(power) * math.cos(solved.pitchDeg * math.pi / 180);
+            final rockAtTargetDistance = _flightPoint(
               solved.aim,
-              wanted /
-                  (Sling.speed(power) *
-                      math.cos(solved.pitchDeg * math.pi / 180)),
+              distanceToTarget / speedOverGround,
             );
-            expect(there.y, lessThan(target.y), reason: who);
+            expect(rockAtTargetDistance.y, lessThan(target.y), reason: who);
           }
           // No other elevation gets meaningfully closer to the target.
-          final mine = _closest(solved.aim, target);
-          var best = double.infinity;
+          final solvedMiss = _closestApproach(solved.aim, target);
+          var smallestMiss = double.infinity;
           for (
             var pitch = Tuning.minPitchDeg;
             pitch <= Tuning.maxPitchDeg;
             pitch += 0.5
           ) {
-            best = math.min(
-              best,
-              _closest(
+            smallestMiss = math.min(
+              smallestMiss,
+              _closestApproach(
                 SlingAim(yawDeg: solved.yawDeg, pitchDeg: pitch, power: power),
                 target,
               ),
             );
           }
-          expect(mine, lessThan(best + 0.03 * wanted + 0.05), reason: who);
+          expect(
+            solvedMiss,
+            lessThan(smallestMiss + 0.03 * distanceToTarget + 0.05),
+            reason: who,
+          );
         }
       }
     });
@@ -237,10 +245,10 @@ void main() {
   });
 
   group('the pull', () {
-    const heights = [360.0, 720.0, 900.0, 1080.0, 1440.0];
+    const viewHeights = [360.0, 720.0, 900.0, 1080.0, 1440.0];
 
     test('full power is reachable inside the view from any press point', () {
-      for (final height in heights) {
+      for (final height in viewHeights) {
         for (var pressY = 0.0; pressY <= height; pressY += 1) {
           final full = PullRule.pointerYFor(pressY, 1, height);
           final who = 'press at $pressY of $height';
@@ -258,7 +266,7 @@ void main() {
     });
 
     test('with room below, a full pull is a quarter of the view', () {
-      for (final height in heights) {
+      for (final height in viewHeights) {
         for (final share in [0.0, 0.2, 0.45, 0.6, 0.7]) {
           expect(
             PullRule.fullDistance(height * share, height),
@@ -275,7 +283,7 @@ void main() {
     });
 
     test('the pull starts at nothing and only grows downward', () {
-      for (final height in heights) {
+      for (final height in viewHeights) {
         final sliver =
             height * (1 - Tuning.pullEdgeFraction - Tuning.pullMinFraction);
         for (var pressY = 0.0; pressY <= sliver; pressY += 7) {
@@ -306,15 +314,15 @@ void main() {
       expect(scenario.usePointer, isFalse);
       final shots = scenario.shots;
       expect(shots, hasLength(3));
-      expect(shots[0].gesture, isFalse);
-      expect(shots[0].villager, isNull);
+      expect(shots[0].isGesture, isFalse);
+      expect(shots[0].villagerIndex, isNull);
       expect(shots[0].yawDeg, -4);
       expect(shots[0].pitchDeg, Tuning.defaultPitchDeg);
       expect(shots[0].power, 0.7);
-      expect(shots[1].villager, 1);
+      expect(shots[1].villagerIndex, 1);
       expect(shots[1].pitchDeg, 30);
-      expect(shots[2].villager, 3);
-      expect(shots.any((shot) => shot.isNudge || shot.gesture), isFalse);
+      expect(shots[2].villagerIndex, 3);
+      expect(shots.any((shot) => shot.isNudge || shot.isGesture), isFalse);
     });
 
     test('gestures: press on a villager, the sling or a spot, and pull', () {
@@ -322,11 +330,11 @@ void main() {
         'play:0:p@2/0.8/0.05:p@sling/1:p0.5x0.4/0:kwd/0.5:w-2:input=pointer',
       ).shots;
       expect(shots, hasLength(5));
-      expect(shots[0].gesture, isTrue);
-      expect(shots[0].villager, 2);
+      expect(shots[0].isGesture, isTrue);
+      expect(shots[0].villagerIndex, 2);
       expect(shots[0].power, 0.8);
       expect(shots[0].slide, 0.05);
-      expect(shots[1].gesture, isTrue);
+      expect(shots[1].isGesture, isTrue);
       expect(shots[1].onSling, isTrue);
       expect(shots[1].power, 1);
       expect(shots[2].pressAt, const Offset(0.5, 0.4));
@@ -383,12 +391,12 @@ void main() {
     late LevelRunner runner;
     setUp(() async {
       runner = await LevelRunner.load(
-        _tiny(
+        _tinyLevel(
           [
             BlockSpec.at(BlockKind.woodCube, 3, 0.3, -20),
             BlockSpec.at(BlockKind.stoneBlock, -4, 0.3, -22, yaw: 30),
           ],
-          [_villager(0, 0.45, -20), _villager(6, 3.95, -30)],
+          [_villagerAt(0, 0.45, -20), _villagerAt(6, 3.95, -30)],
           statics: [
             StaticSpec(StaticKind.platformCliff, vm.Vector3(6, 3.5, -30)),
           ],
@@ -406,7 +414,7 @@ void main() {
       ]) {
         expect(picker.pick(runner.sim, _rest, eye, toward(at)), isTrue);
         expect(picker.kind, AimPickKind.villager);
-        expect(picker.villager, 0);
+        expect(picker.villagerIndex, 0);
         expect(picker.point.x, closeTo(0, 0.02));
         expect(picker.point.z, closeTo(-20, 0.02));
         // Somewhere along the straight part of the capsule.
@@ -427,7 +435,7 @@ void main() {
         isTrue,
       );
       expect(picker.kind, AimPickKind.villager);
-      expect(picker.villager, 0);
+      expect(picker.villagerIndex, 0);
       // A whole body's width outside is the ground behind.
       expect(
         picker.pick(
@@ -448,7 +456,7 @@ void main() {
         isTrue,
       );
       expect(picker.kind, AimPickKind.block);
-      expect(picker.villager, -1);
+      expect(picker.villagerIndex, -1);
       // The near top edge or the front face of a cube 0.6 across.
       expect(picker.point.x, closeTo(3, 0.31));
       expect(picker.point.z, inInclusiveRange(-20.31, -19.69));
@@ -481,7 +489,7 @@ void main() {
         isTrue,
       );
       expect(picker.kind, AimPickKind.villager);
-      expect(picker.villager, 1);
+      expect(picker.villagerIndex, 1);
     });
 
     test('on the ground lands a rock on that spot', () {
@@ -522,9 +530,6 @@ void main() {
 
   group('point and pull, end to end', () {
     test('the real flight passes through the aim point', () async {
-      final runner = await LevelRunner.load(
-        _tiny([], [_villager(9, 0.45, -34)]),
-      );
       for (final (target, power) in [
         (vm.Vector3(0, 2.0, -20), 0.45),
         (vm.Vector3(-6, 5.0, -26), 0.6),
@@ -532,17 +537,19 @@ void main() {
         (vm.Vector3(-3, 8.0, -33), 0.85),
         (vm.Vector3(2, 1.0, -30), 0.55),
       ]) {
-        final again = await LevelRunner.load(
-          _tiny([], [_villager(9, 0.45, -34)]),
+        // An empty field: the only villager stands far off to the side.
+        final runner = await LevelRunner.load(
+          _tinyLevel([], [_villagerAt(9, 0.45, -34)]),
         );
         final solved = Sling.solve(target, power);
         expect(solved.onTarget, isTrue, reason: '$target at $power');
         final from = Sling.pouchPosition(_rest, solved.aim);
-        expect(again.sim.fire(from, Sling.velocity(solved.aim)), isTrue);
-        final rock = again.sim.rock!;
+        expect(runner.sim.fire(from, Sling.velocity(solved.aim)), isTrue);
+        final rock = runner.sim.rock!;
         var closest = double.infinity;
+        // Up to three seconds, or until the rock lands.
         for (var i = 0; i < 360 && !rock.hasHit; i++) {
-          await again.step();
+          await runner.step();
           closest = math.min(closest, rock.position.distanceTo(target));
         }
         // Sampled every 1/120 s, a rock at 30 m/s moves 25 cm a step.
@@ -551,17 +558,16 @@ void main() {
           lessThan(0.13),
           reason: '$target at pull $power came within $closest',
         );
-        again.dispose();
+        runner.dispose();
       }
-      runner.dispose();
     });
 
     test('pressing a villager and pulling knocks that villager out', () async {
       for (final power in [0.5, 0.75, 1.0]) {
         final runner = await LevelRunner.load(
-          _tiny(
+          _tinyLevel(
             [BlockSpec.at(BlockKind.stoneBlock, 4, 0.3, -24)],
-            [_villager(4, 1.05, -24), _villager(-7, 0.45, -30)],
+            [_villagerAt(4, 1.05, -24), _villagerAt(-7, 0.45, -30)],
           ),
         );
         // The camera's eye and the press, as the game makes them.
@@ -578,13 +584,13 @@ void main() {
         expect(director.ray(screen.x, screen.y, ray), isTrue);
         expect(picker.pick(runner.sim, _rest, director.eye, ray), isTrue);
         expect(picker.kind, AimPickKind.villager);
-        expect(picker.villager, 0);
+        expect(picker.villagerIndex, 0);
 
         final solved = Sling.solve(picker.point, power);
         expect(solved.onTarget, isTrue, reason: 'pull $power');
         final shot = await runner.fireAim(solved.aim);
         expect(
-          shot.knockouts.map((k) => k.villager),
+          shot.knockouts.map((knockout) => knockout.villagerIndex),
           contains(0),
           reason: 'pull $power: $shot',
         );
@@ -622,7 +628,7 @@ void main() {
             reason: who,
           );
           if (picker.kind == AimPickKind.villager) {
-            expect(picker.villager, villager.index, reason: who);
+            expect(picker.villagerIndex, villager.index, reason: who);
             onVillager++;
           }
           expect(

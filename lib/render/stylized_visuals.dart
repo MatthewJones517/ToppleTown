@@ -43,96 +43,158 @@ class StylizedVisuals implements GameVisuals {
   final bool warmUpInLoad;
 
   final ToonMaterials _materials = ToonMaterials();
-  late final KitLibrary kit = KitLibrary(_materials)..outlines = settings.outlines;
+  late final KitLibrary kit = KitLibrary(_materials)
+    ..outlines = settings.outlines;
   final StageMaterials _stageMaterials = StageMaterials();
   final EffectMaterials _effectMaterials = EffectMaterials();
 
   late final FmatMaterial _bandMaterial;
-  late final FmatMaterial _dotMaterial;
+  late final FmatMaterial _trajectoryDotMaterial;
   late final FmatMaterial _reticleMaterial;
   late final FmatMaterial _reticleShadeMaterial;
   late final FmatMaterial _reticleGhostMaterial;
-  late final Map<BlockMaterial, Material> _fallbackBlock;
-  late final FmatMaterial _fallbackGeneric;
-  late final FmatMaterial _fallbackRock;
+
+  // What stands in for a model that failed to load.
+  late final Map<BlockMaterial, Material> _fallbackBlockMaterials;
+  late final FmatMaterial _fallbackGenericMaterial;
+  late final FmatMaterial _fallbackRockMaterial;
 
   Stage? _stage;
   Effects? _effects;
   StylizedTrajectory? _trajectory;
   StylizedReticle? _reticle;
   Scene? _scene;
-  bool _loaded = false;
+  bool _isLoaded = false;
   int _villagersMade = 0;
+
+  /// Each villager's animation clock starts this many seconds after the
+  /// one made before it. The number is the golden angle, a step whose
+  /// multiples spread out evenly without ever lining up.
+  static const double _villagerClockStagger = 2.399963;
+
+  /// How far a model's size or center may be from its catalog entry, in
+  /// meters, before [load] warns about it.
+  static const double _catalogTolerance = 0.03;
 
   @override
   Future<void> load({void Function(double progress)? onProgress}) async {
-    if (_loaded) {
+    if (_isLoaded) {
       onProgress?.call(1);
       return;
     }
     // Reading files is quick; most of the bar is left for the shaders.
     final filesShare = warmUpInLoad ? 0.25 : 1.0;
-    void report(double p) => onProgress?.call(p * filesShare);
-    await kit.load(onProgress: (p) => report(p * 0.8));
+    void reportFiles(double progress) =>
+        onProgress?.call(progress * filesShare);
+    await kit.load(onProgress: (progress) => reportFiles(progress * 0.8));
     await _stageMaterials.load();
-    report(0.86);
+    reportFiles(0.86);
     await _effectMaterials.load();
-    report(0.92);
+    reportFiles(0.92);
+    await _loadBandMaterial();
+    await _loadTrajectoryDotMaterial();
+    await _loadReticleMaterials();
+    await _loadFallbackMaterials();
 
+    _checkKitAgainstCatalog();
+    _isLoaded = true;
+    if (warmUpInLoad) {
+      reportFiles(1);
+      await _warmUpOffstage(
+        (progress) =>
+            onProgress?.call(filesShare + (1 - filesShare) * progress),
+      );
+    }
+    onProgress?.call(1);
+  }
+
+  // The slingshot's rubber bands.
+  Future<void> _loadBandMaterial() async {
     _bandMaterial = await _materials.createToon(
-      const ToonRecipe(spec: 0.8, specSize: 0.9, rim: 0.35, band2: 0.25),
+      const ToonRecipe(
+        specStrength: 0.8,
+        specSize: 0.9,
+        rimStrength: 0.35,
+        band2: 0.25,
+      ),
       vm.Vector4(0.50, 0.07, 0.05, 1),
       name: 'toon_band',
     );
-    _dotMaterial = await loadFmatMaterial('assets/materials/fx_glow_alpha.fmat')
-      ..name = 'fx_trajectory';
-    _dotMaterial.parameters
+  }
+
+  Future<void> _loadTrajectoryDotMaterial() async {
+    _trajectoryDotMaterial =
+        await loadFmatMaterial('assets/materials/fx_glow_alpha.fmat')
+          ..name = 'fx_trajectory';
+    _trajectoryDotMaterial.parameters
       ..setVec4('color', vm.Vector4(1.0, 0.96, 0.78, 1.0))
       ..setFloat('intensity', 1.5)
       ..setFloat('core', 1.0)
       ..setFloat('edge_fade', 0.7);
-    // The aim marker: flat shapes that face the camera, bright enough to
-    // bloom a little, over a dark backing that keeps them readable on sky
-    // and pale stone.
-    Future<FmatMaterial> flatGlow(String name, double intensity) async =>
+  }
+
+  // The aim marker: flat shapes that face the camera, bright enough to
+  // bloom a little, over a dark backing that keeps them readable on sky
+  // and pale stone.
+  Future<void> _loadReticleMaterials() async {
+    Future<FmatMaterial> loadFlatGlow(String name, double intensity) async =>
         (await loadFmatMaterial('assets/materials/fx_glow_alpha.fmat'))
           ..name = name
           ..parameters.setFloat('intensity', intensity);
-    _reticleMaterial = await flatGlow('fx_reticle', 1.2);
-    _reticleShadeMaterial = await flatGlow('fx_reticle_shade', 1.0);
-    _reticleGhostMaterial = await flatGlow('fx_reticle_ghost', 1.2);
+    _reticleMaterial = await loadFlatGlow('fx_reticle', 1.2);
+    _reticleShadeMaterial = await loadFlatGlow('fx_reticle_shade', 1.0);
+    _reticleGhostMaterial = await loadFlatGlow('fx_reticle_ghost', 1.2);
+  }
 
-    // Stand-ins for models that failed to load, made now because the
-    // create calls must not wait.
+  // Materials for the plain shapes that stand in for models that failed to
+  // load, made now because the create calls must not wait.
+  Future<void> _loadFallbackMaterials() async {
     const plain = ToonRecipe();
-    _fallbackBlock = {
-      BlockMaterial.wood: await _materials.createToon(plain, vm.Vector4(0.80, 0.50, 0.22, 1), name: 'fallback_wood'),
-      BlockMaterial.stone: await _materials.createToon(plain, vm.Vector4(0.55, 0.62, 0.76, 1), name: 'fallback_stone'),
-      BlockMaterial.glass: await _materials.createGlass(recipeFor('mat_glass'), vm.Vector4(0.30, 0.80, 0.62, 1), name: 'fallback_glass'),
-      BlockMaterial.tnt: await _materials.createToon(plain, vm.Vector4(0.80, 0.08, 0.05, 1), name: 'fallback_tnt'),
+    _fallbackBlockMaterials = {
+      BlockMaterial.wood: await _materials.createToon(
+        plain,
+        vm.Vector4(0.80, 0.50, 0.22, 1),
+        name: 'fallback_wood',
+      ),
+      BlockMaterial.stone: await _materials.createToon(
+        plain,
+        vm.Vector4(0.55, 0.62, 0.76, 1),
+        name: 'fallback_stone',
+      ),
+      BlockMaterial.glass: await _materials.createGlass(
+        recipeFor('mat_glass'),
+        vm.Vector4(0.30, 0.80, 0.62, 1),
+        name: 'fallback_glass',
+      ),
+      BlockMaterial.tnt: await _materials.createToon(
+        plain,
+        vm.Vector4(0.80, 0.08, 0.05, 1),
+        name: 'fallback_tnt',
+      ),
     };
-    _fallbackGeneric = await _materials.createToon(plain, vm.Vector4(0.75, 0.55, 0.40, 1), name: 'fallback_generic');
-    _fallbackRock = await _materials.createToon(plain, vm.Vector4(0.33, 0.33, 0.38, 1), name: 'fallback_rock');
-
-    _checkKitAgainstCatalog();
-    _loaded = true;
-    if (warmUpInLoad) {
-      report(1);
-      await _warmUpOffstage(
-        (p) => onProgress?.call(filesShare + (1 - filesShare) * p),
-      );
-    }
-    onProgress?.call(1);
+    _fallbackGenericMaterial = await _materials.createToon(
+      plain,
+      vm.Vector4(0.75, 0.55, 0.40, 1),
+      name: 'fallback_generic',
+    );
+    _fallbackRockMaterial = await _materials.createToon(
+      plain,
+      vm.Vector4(0.33, 0.33, 0.38, 1),
+      name: 'fallback_rock',
+    );
   }
 
   // Builds the stage in a scene of its own, lit and post-processed exactly
   // as the game's will be, and draws it there once with one of everything
   // else. Compiled shaders are shared by all scenes, so the game's scene
   // finds them ready. The stage and the effects then wait for [buildStage].
-  Future<void> _warmUpOffstage(void Function(double progress) onProgress) async {
-    final watch = Stopwatch()..start();
+  Future<void> _warmUpOffstage(
+    void Function(double progress) onProgress,
+  ) async {
+    final stopwatch = Stopwatch()..start();
     final offstage = Scene();
-    final stage = _stage = Stage(kit, _stageMaterials, settings)..build(offstage);
+    final stage = _stage = Stage(kit, _stageMaterials, settings)
+      ..build(offstage);
     final effects = _effects = Effects(_effectMaterials);
     offstage.add(effects.root);
     try {
@@ -156,7 +218,7 @@ class StylizedVisuals implements GameVisuals {
       // the real ones.
       _villagersMade = 0;
     }
-    debugPrint('[render] shaders ready in ${watch.elapsedMilliseconds} ms');
+    debugPrint('[render] shaders ready in ${stopwatch.elapsedMilliseconds} ms');
   }
 
   // The catalog's sizes are the physics shapes; say so when a model does
@@ -168,9 +230,12 @@ class StylizedVisuals implements GameVisuals {
       final bounds = probe.combinedLocalBounds;
       if (bounds == null) continue;
       final size = bounds.max - bounds.min;
-      final off = (size - kind.size)..absolute();
+      final sizeError = (size - kind.size)..absolute();
       final center = (bounds.max + bounds.min) * 0.5;
-      if (off.x > 0.03 || off.y > 0.03 || off.z > 0.03 || center.length > 0.03) {
+      if (sizeError.x > _catalogTolerance ||
+          sizeError.y > _catalogTolerance ||
+          sizeError.z > _catalogTolerance ||
+          center.length > _catalogTolerance) {
         debugPrint(
           '[render] WARNING: model "${kind.assetId}" is $size centered at $center, '
           'catalog says ${kind.size} centered at the origin',
@@ -181,7 +246,7 @@ class StylizedVisuals implements GameVisuals {
 
   @override
   void buildStage(Scene scene) {
-    assert(_loaded, 'load() must finish before buildStage()');
+    assert(_isLoaded, 'load() must finish before buildStage()');
     _scene = scene;
     // Both already exist when load() warmed them up.
     (_stage ??= Stage(kit, _stageMaterials, settings)).build(scene);
@@ -201,37 +266,36 @@ class StylizedVisuals implements GameVisuals {
     void Function(double progress)? onProgress,
     Duration? sliceBudget = const Duration(milliseconds: 8),
   }) async {
-    var pipelines = 0;
+    var pipelineCount = 0;
     // One of everything the game creates later, which the scene does not
     // hold yet.
-    final extras = <Node>[
+    final nodesToComeLater = <Node>[
       for (final kind in BlockKind.values) createBlock(kind),
       for (final kind in VillagerKind.values) createVillager(kind).node,
       for (var i = 0; i < rockVariantCount; i++) createRock(i),
       for (final kind in StaticKind.values) createStatic(kind),
       createSlingshot().node,
-      StylizedTrajectory(_dotMaterial).warmUpNode(),
+      StylizedTrajectory(_trajectoryDotMaterial).warmUpNode(),
       _newReticle().warmUpNode(),
-      Node(name: 'warm_trail')..addComponent(_rockTrail()),
+      Node(name: 'warm_trail')..addComponent(_createRockTrail()),
       // The effect pools draw nothing while empty, so each lends a stand-in.
       ...?_effects?.warmUpNodes(),
     ];
-    {
-      await scene.warmUp(
-        [RenderView(camera: camera)],
-        extraNodes: extras,
-        sliceBudget: sliceBudget,
-        onProgress: (progress) {
-          pipelines = progress.total;
-          onProgress?.call(progress.fraction);
-        },
-      );
-    }
-    debugPrint('[render] warm-up built $pipelines pipelines');
+    await scene.warmUp(
+      [RenderView(camera: camera)],
+      extraNodes: nodesToComeLater,
+      sliceBudget: sliceBudget,
+      onProgress: (progress) {
+        pipelineCount = progress.total;
+        onProgress?.call(progress.fraction);
+      },
+    );
+    debugPrint('[render] warm-up built $pipelineCount pipelines');
     onProgress?.call(1);
   }
 
-  Material _fallbackFor(BlockMaterial material) => _fallbackBlock[material]!;
+  Material _fallbackMaterialFor(BlockMaterial material) =>
+      _fallbackBlockMaterials[material]!;
 
   @override
   Node createBlock(BlockKind kind) {
@@ -243,7 +307,7 @@ class StylizedVisuals implements GameVisuals {
         kind.shape == BlockShape.roofPrism
             ? WedgeGeometry(kind.size)
             : CuboidGeometry(kind.size),
-        _fallbackFor(kind.material),
+        _fallbackMaterialFor(kind.material),
       ),
     );
   }
@@ -253,21 +317,26 @@ class StylizedVisuals implements GameVisuals {
     final index = _villagersMade++;
     return StylizedVillager(
       model: kit.instance(kind.assetId, name: kind.name),
-      fallbackMaterial: _fallbackGeneric,
+      fallbackMaterial: _fallbackGenericMaterial,
       // Spread the idle cycles so no two people move in step.
-      phase: index * 2.399963,
+      clockStartSeconds: index * _villagerClockStagger,
     );
   }
 
   @override
   Node createRock(int variant) {
-    final v = variant % rockVariantCount;
-    final id = 'rock_${String.fromCharCode(0x61 + v)}';
-    final model = kit.instance(id, name: 'rock');
+    // The rock models are rock_a, rock_b and so on.
+    const codeOfLetterA = 0x61;
+    final variantIndex = variant % rockVariantCount;
+    final letter = String.fromCharCode(codeOfLetterA + variantIndex);
+    final model = kit.instance('rock_$letter', name: 'rock');
     if (model != null) return model;
     return Node(
       name: 'rock',
-      mesh: Mesh(IcosphereGeometry(radius: rockRadius, subdivisions: 1), _fallbackRock),
+      mesh: Mesh(
+        IcosphereGeometry(radius: rockRadius, subdivisions: 1),
+        _fallbackRockMaterial,
+      ),
     );
   }
 
@@ -275,13 +344,20 @@ class StylizedVisuals implements GameVisuals {
   Node createStatic(StaticKind kind) {
     final model = kit.instance(kind.assetId, name: kind.name);
     if (model != null) return model;
-    debugPrint('[render] WARNING: no model "${kind.assetId}"; using a stand-in');
+    debugPrint(
+      '[render] WARNING: no model "${kind.assetId}"; using a stand-in',
+    );
     // A plain drum with its flat top at y = 0, like the real cliff.
     return Node(name: kind.name)..add(
       Node(
         mesh: Mesh(
-          CylinderGeometry(bottomRadius: 3.2, topRadius: 4.0, height: 3.5, radialSegments: 24),
-          _fallbackFor(BlockMaterial.stone),
+          CylinderGeometry(
+            bottomRadius: 3.2,
+            topRadius: 4.0,
+            height: 3.5,
+            radialSegments: 24,
+          ),
+          _fallbackMaterialFor(BlockMaterial.stone),
         ),
       )..position = vm.Vector3(0, -1.75, 0),
     );
@@ -293,13 +369,13 @@ class StylizedVisuals implements GameVisuals {
       model: kit.instance('slingshot', name: 'slingshot_model'),
       pouch: kit.instance('pouch', name: 'pouch'),
       bandMaterial: _bandMaterial,
-      fallbackMaterial: _fallbackFor(BlockMaterial.wood),
+      fallbackMaterial: _fallbackMaterialFor(BlockMaterial.wood),
     );
   }
 
   @override
   TrajectoryVisual createTrajectory(Scene scene) {
-    final trajectory = StylizedTrajectory(_dotMaterial);
+    final trajectory = StylizedTrajectory(_trajectoryDotMaterial);
     scene.add(trajectory.node);
     _trajectory = trajectory;
     return trajectory;
@@ -336,7 +412,8 @@ class StylizedVisuals implements GameVisuals {
   void explosion(vm.Vector3 position, double radius) =>
       _effects?.explosion(position, radius);
 
-  TrailComponent _rockTrail() => TrailComponent(
+  // The white streak behind a flying rock, fading and narrowing to nothing.
+  TrailComponent _createRockTrail() => TrailComponent(
     width: 0.42,
     lifetime: 0.45,
     minVertexDistance: 0.12,
@@ -352,7 +429,7 @@ class StylizedVisuals implements GameVisuals {
   void rockLaunched(Node rock) {
     // The streak rides a child of the rock, so the rock's own transform
     // stays the game's.
-    rock.add(Node(name: 'rock_trail')..addComponent(_rockTrail()));
+    rock.add(Node(name: 'rock_trail')..addComponent(_createRockTrail()));
     _effects?.trackRock(rock);
   }
 
@@ -360,7 +437,11 @@ class StylizedVisuals implements GameVisuals {
   void celebrate(vm.Vector3 position) => _effects?.celebrate(position);
 
   @override
-  void update(double dt, {required vm.Vector3 eye, required vm.Vector3 target}) {
+  void update(
+    double dt, {
+    required vm.Vector3 eye,
+    required vm.Vector3 target,
+  }) {
     _stage?.update(dt, eye, target);
     _trajectory?.update(dt, eye);
     _reticle?.update(dt, eye, target);

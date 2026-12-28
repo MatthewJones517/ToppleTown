@@ -26,7 +26,12 @@ class OutlinedText extends StatelessWidget {
 
   /// Fills the letters top to bottom instead of [color].
   final Gradient? gradient;
+
+  /// Colour of the outline.
   final Color outline;
+
+  /// Width of the outline. It is centred on the edge of each letter, so
+  /// half of it shows outside the letter.
   final double strokeWidth;
 
   /// How far the outline is repeated downward, like the lip of a button.
@@ -36,31 +41,17 @@ class OutlinedText extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final stroke = Paint()
+    final outlinePaint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = strokeWidth
       ..strokeJoin = StrokeJoin.round
       ..color = outline;
-    final strokeStyle = style.copyWith(foreground: stroke);
-    Text layer(TextStyle s) => Text(
-      text,
-      style: s,
-      textAlign: textAlign,
-      maxLines: maxLines,
-      softWrap: maxLines != 1,
-      overflow: maxLines == null ? null : TextOverflow.visible,
-    );
-    Widget fill = layer(
-      style.copyWith(color: gradient == null ? color : UiColors.white),
-    );
-    final g = gradient;
-    if (g != null) {
-      fill = ShaderMask(
-        blendMode: BlendMode.srcIn,
-        shaderCallback: (rect) => g.createShader(rect),
-        child: fill,
-      );
-    }
+    final outlineStyle = style.copyWith(foreground: outlinePaint);
+
+    // The same text three times, back to front: the outline moved down by
+    // the drop, the outline, and the filled letters. Only the letters take
+    // part in layout; the outlines are pinned to them, so the widget is the
+    // size of plain text.
     return Stack(
       clipBehavior: Clip.none,
       children: [
@@ -69,16 +60,43 @@ class OutlinedText extends StatelessWidget {
             left: 0,
             right: 0,
             top: drop,
-            child: ExcludeSemantics(child: layer(strokeStyle)),
+            child: _buildOutlineLayer(outlineStyle),
           ),
         Positioned(
           left: 0,
           right: 0,
           top: 0,
-          child: ExcludeSemantics(child: layer(strokeStyle)),
+          child: _buildOutlineLayer(outlineStyle),
         ),
-        fill,
+        _buildFillLayer(),
       ],
+    );
+  }
+
+  Text _buildTextLayer(TextStyle layerStyle) => Text(
+    text,
+    style: layerStyle,
+    textAlign: textAlign,
+    maxLines: maxLines,
+    softWrap: maxLines != 1,
+    overflow: maxLines == null ? null : TextOverflow.visible,
+  );
+
+  /// Hidden from screen readers, which should read the text out once and
+  /// not once per layer.
+  Widget _buildOutlineLayer(TextStyle outlineStyle) =>
+      ExcludeSemantics(child: _buildTextLayer(outlineStyle));
+
+  Widget _buildFillLayer() {
+    final gradient = this.gradient;
+    if (gradient == null) {
+      return _buildTextLayer(style.copyWith(color: color));
+    }
+    // White letters are the stencil; the gradient shows wherever they are.
+    return ShaderMask(
+      blendMode: BlendMode.srcIn,
+      shaderCallback: (bounds) => gradient.createShader(bounds),
+      child: _buildTextLayer(style.copyWith(color: UiColors.white)),
     );
   }
 }

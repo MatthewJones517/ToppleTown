@@ -22,6 +22,7 @@ enum FakeBackdrop {
   busy,
 }
 
+/// The levels the fake offers unless it is given others.
 const List<LevelInfo> kFakeLevels = [
   LevelInfo(
     index: 0,
@@ -82,13 +83,38 @@ class FakeGameController implements GameController {
   /// tests want.
   final bool simulate;
 
+  /// Letting go of a pull shorter than this puts the rock back down
+  /// instead of firing it.
+  static const double _shortestFiringPull = 0.08;
+
+  /// A shot harder than this breaks a pane of glass.
+  static const double _glassBreakingPower = 0.5;
+
+  // A pretend shot, in milliseconds after it is fired: the rock lands, the
+  // wreckage starts to settle, and the shot is over.
+  static const int _impactAtMilliseconds = 750;
+  static const int _settlingAtMilliseconds = 1500;
+  static const int _shotOverAtMilliseconds = 2400;
+
+  /// The time between one little person going down and the next, when a
+  /// shot knocks over more than one.
+  static const int _knockOutGapMilliseconds = 180;
+
+  /// How soon a timer that came due while the game was paused looks again.
+  static const int _pausedRetryMilliseconds = 200;
+
   final ValueNotifier<HudState> _hud;
   final StreamController<GameEvent> _events = StreamController.broadcast(
     sync: true,
   );
   final List<Timer> _timers = [];
-  bool _disposed = false;
-  int _run = 0;
+  bool _isDisposed = false;
+
+  /// Goes up every time the timers are cancelled. A timer remembers the
+  /// number it was started under and does nothing if that has changed.
+  int _timerGeneration = 0;
+
+  /// The size of the view on screen, for placing pretend hits inside it.
   Size _viewSize = const Size(1280, 720);
 
   /// Command calls received, oldest first, such as "startLevel(1)".
@@ -113,14 +139,19 @@ class FakeGameController implements GameController {
   // ---------------------------------------------------------------------
   // Driving it by hand.
 
+  /// Publishes [next] as the whole HUD state.
   void emit(HudState next) {
-    if (!_disposed) _hud.value = next;
+    if (!_isDisposed) _hud.value = next;
   }
 
-  void update(HudState Function(HudState s) change) => emit(change(_hud.value));
+  /// Publishes the current HUD state with [change] made to it.
+  void update(HudState Function(HudState current) change) =>
+      emit(change(_hud.value));
 
+  /// Sends a one-off [event], as the game does when a rock is fired or
+  /// something is hit.
   void send(GameEvent event) {
-    if (!_disposed) _events.add(event);
+    if (!_isDisposed) _events.add(event);
   }
 
   void setLoading(double progress) =>
@@ -159,6 +190,8 @@ class FakeGameController implements GameController {
   }
 
   /// Builds the result the real scoring rules would give.
+  ///
+  /// A cleared level has everybody down, whatever [villagersDown] says.
   LevelResult resultFor(
     int index, {
     required int shotsUsed,
@@ -167,39 +200,51 @@ class FakeGameController implements GameController {
     int glassBroken = 2,
   }) {
     final level = levels[index];
-    final down = cleared ? level.villagerCount : (villagersDown ?? 0);
-    final unused = level.maxShots - shotsUsed;
-    final lines = <ScoreLine>[
-      if (down > 0) ScoreLine('Little people x$down', down * Scoring.villager),
+    final knockedDown = cleared ? level.villagerCount : (villagersDown ?? 0);
+    final unusedShots = level.maxShots - shotsUsed;
+    final scoreLines = <ScoreLine>[
+      if (knockedDown > 0)
+        ScoreLine(
+          'Little people x$knockedDown',
+          knockedDown * Scoring.villagerKnockedOut,
+        ),
       if (glassBroken > 0)
         ScoreLine(
           'Glass smashed x$glassBroken',
           glassBroken * Scoring.glassBroken,
         ),
       if (cleared) const ScoreLine('Level cleared', Scoring.levelClear),
-      if (cleared && unused > 0)
-        ScoreLine('Rocks to spare x$unused', unused * Scoring.unusedShot),
+      if (cleared && unusedShots > 0)
+        ScoreLine(
+          'Rocks to spare x$unusedShots',
+          unusedShots * Scoring.unusedShot,
+        ),
       if (cleared && shotsUsed == 1)
         const ScoreLine('First-rock wonder', Scoring.holeInOne),
     ];
-    final stars = !cleared
-        ? 0
-        : shotsUsed <= level.threeStarShots
-        ? 3
-        : shotsUsed <= level.twoStarShots
-        ? 2
-        : 1;
     return LevelResult(
       levelIndex: index,
       cleared: cleared,
       shotsUsed: shotsUsed,
       shotsAllowed: level.maxShots,
-      villagersDown: down,
+      villagersDown: knockedDown,
       villagersTotal: level.villagerCount,
-      score: lines.fold(0, (sum, line) => sum + line.points),
-      stars: stars,
-      breakdown: lines,
+      score: scoreLines.fold(0, (sum, line) => sum + line.points),
+      stars: _starsFor(level, shotsUsed: shotsUsed, cleared: cleared),
+      breakdown: scoreLines,
     );
+  }
+
+  /// No stars for a loss; for a win, more stars the fewer rocks it took.
+  static int _starsFor(
+    LevelInfo level, {
+    required int shotsUsed,
+    required bool cleared,
+  }) {
+    if (!cleared) return 0;
+    if (shotsUsed <= level.threeStarShots) return 3;
+    if (shotsUsed <= level.twoStarShots) return 2;
+    return 1;
   }
 
   /// Ends level [index] as a win or a loss.
@@ -218,6 +263,10 @@ class FakeGameController implements GameController {
       glassBroken: glassBroken,
     );
     final level = levels[index];
+    // The HUD shows what was scored during play. The bonuses for clearing
+    // the level are only in the result.
+    final scoreDuringPlay =
+        result.score - (cleared ? _clearBonuses(level, shotsUsed) : 0);
     emit(
       HudState(
         phase: cleared ? GamePhase.won : GamePhase.lost,
@@ -228,13 +277,14 @@ class FakeGameController implements GameController {
         shotsAllowed: level.maxShots,
         villagersRemaining: level.villagerCount - result.villagersDown,
         villagersTotal: level.villagerCount,
-        score: result.score - (cleared ? _clearBonus(level, shotsUsed) : 0),
+        score: scoreDuringPlay,
         result: result,
       ),
     );
   }
 
-  int _clearBonus(LevelInfo level, int shotsUsed) =>
+  /// Everything a win adds on top of the points scored during play.
+  int _clearBonuses(LevelInfo level, int shotsUsed) =>
       Scoring.levelClear +
       (level.maxShots - shotsUsed) * Scoring.unusedShot +
       (shotsUsed == 1 ? Scoring.holeInOne : 0);
@@ -250,9 +300,7 @@ class FakeGameController implements GameController {
     calls.add('startLevel($index)');
     _cancelTimers();
     beginLevel(index, phase: GamePhase.intro);
-    if (simulate) {
-      _after(2400, () => update((s) => s.copyWith(phase: GamePhase.aiming)));
-    }
+    if (simulate) _after(2400, _startAiming);
   }
 
   @override
@@ -260,9 +308,7 @@ class FakeGameController implements GameController {
     calls.add('restartLevel');
     _cancelTimers();
     beginLevel(state.levelIndex, phase: GamePhase.intro);
-    if (simulate) {
-      _after(1200, () => update((s) => s.copyWith(phase: GamePhase.aiming)));
-    }
+    if (simulate) _after(1200, _startAiming);
   }
 
   @override
@@ -275,12 +321,12 @@ class FakeGameController implements GameController {
   @override
   void setPaused(bool paused) {
     calls.add('setPaused($paused)');
-    update((s) => s.copyWith(paused: paused));
+    update((current) => current.copyWith(paused: paused));
   }
 
   @override
   void dispose() {
-    _disposed = true;
+    _isDisposed = true;
     _cancelTimers();
     _events.close();
     _hud.dispose();
@@ -289,14 +335,18 @@ class FakeGameController implements GameController {
   // ---------------------------------------------------------------------
   // Pretending to be a game.
 
-  void _after(int ms, VoidCallback action) {
-    final run = _run;
+  /// Does [action] in [milliseconds] from now, or once the game is no
+  /// longer paused if it is paused then. Cancelling the timers calls it
+  /// off.
+  void _after(int milliseconds, VoidCallback action) {
+    final generation = _timerGeneration;
     _timers.add(
-      Timer(Duration(milliseconds: ms), () {
-        if (_disposed || run != _run) return;
+      Timer(Duration(milliseconds: milliseconds), () {
+        final wasCalledOff = _isDisposed || generation != _timerGeneration;
+        if (wasCalledOff) return;
         if (state.paused) {
           // Good enough for a fake: try again shortly.
-          _after(200, action);
+          _after(_pausedRetryMilliseconds, action);
           return;
         }
         action();
@@ -305,32 +355,39 @@ class FakeGameController implements GameController {
   }
 
   void _cancelTimers() {
-    _run++;
-    for (final t in _timers) {
-      t.cancel();
+    _timerGeneration++;
+    for (final timer in _timers) {
+      timer.cancel();
     }
     _timers.clear();
   }
 
   /// Fake loading, then the menu. Call once after constructing.
   void boot({int milliseconds = 1800}) {
-    const steps = 18;
-    for (var i = 0; i <= steps; i++) {
-      _after(milliseconds * i ~/ steps, () => setLoading(i / steps));
+    const stepCount = 18;
+    for (var step = 0; step <= stepCount; step++) {
+      _after(
+        milliseconds * step ~/ stepCount,
+        () => setLoading(step / stepCount),
+      );
     }
+    // A moment with the bar full before the menu appears.
     _after(milliseconds + 250, finishLoading);
   }
 
+  void _startAiming() =>
+      update((current) => current.copyWith(phase: GamePhase.aiming));
+
   void _pullTo(double pull) {
     if (state.phase != GamePhase.aiming || state.paused) return;
-    update((s) => s.copyWith(pull: pull.clamp(0.0, 1.0)));
+    update((current) => current.copyWith(pull: pull.clamp(0.0, 1.0)));
   }
 
   void _release() {
     if (state.phase != GamePhase.aiming) return;
     final power = state.pull;
-    if (power < 0.08) {
-      update((s) => s.copyWith(pull: 0));
+    if (power < _shortestFiringPull) {
+      update((current) => current.copyWith(pull: 0));
       return;
     }
     fire(power);
@@ -339,79 +396,116 @@ class FakeGameController implements GameController {
   /// Plays out one shot: flight, a hit whose damage depends on [power],
   /// settling, and then the next rock or the end of the level.
   void fire(double power) {
-    final shot = state.shotsUsed + 1;
+    final shotNumber = state.shotsUsed + 1;
     update(
-      (s) => s.copyWith(phase: GamePhase.flying, pull: 0, shotsUsed: shot),
+      (current) => current.copyWith(
+        phase: GamePhase.flying,
+        pull: 0,
+        shotsUsed: shotNumber,
+      ),
     );
-    send(ShotFired(shotNumber: shot, power: power));
-    final hits = power > 0.75 ? 2 : (power > 0.3 ? 1 : 0);
-    _after(750, () {
-      final rng = math.Random(shot * 31 + state.levelIndex);
-      Offset spot() => Offset(
-        _viewSize.width * (0.42 + rng.nextDouble() * 0.2),
-        _viewSize.height * (0.36 + rng.nextDouble() * 0.2),
-      );
-      if (power > 0.5) {
-        update((s) => s.copyWith(score: s.score + Scoring.glassBroken));
-        send(
-          BlockDestroyed(
-            material: BlockMaterial.glass,
-            points: Scoring.glassBroken,
-            screenPosition: spot(),
-          ),
-        );
-      }
-      for (var i = 0; i < hits; i++) {
-        _after(180 * i, () {
-          if (state.villagersRemaining <= 0) return;
-          update(
-            (s) => s.copyWith(
-              villagersRemaining: s.villagersRemaining - 1,
-              score: s.score + Scoring.villager,
-            ),
-          );
-          send(
-            VillagerKnockedOut(
-              kind: VillagerKind.values[i % VillagerKind.values.length],
-              points: Scoring.villager,
-              remaining: state.villagersRemaining,
-              screenPosition: spot(),
-            ),
-          );
-        });
-      }
-    });
-    _after(1500, () => update((s) => s.copyWith(phase: GamePhase.settling)));
-    _after(2400, _decide);
+    send(ShotFired(shotNumber: shotNumber, power: power));
+    _after(_impactAtMilliseconds, () => _playImpact(shotNumber, power));
+    _after(
+      _settlingAtMilliseconds,
+      () => update((current) => current.copyWith(phase: GamePhase.settling)),
+    );
+    _after(_shotOverAtMilliseconds, _endShot);
   }
 
-  void _decide() {
-    final s = state;
-    final level = levels[s.levelIndex];
-    if (s.villagersRemaining <= 0) {
-      final result = _resultFromState(s, level, cleared: true);
-      emit(s.copyWith(phase: GamePhase.won, result: result));
-    } else if (s.shotsRemaining <= 0) {
-      final result = _resultFromState(s, level, cleared: false);
-      emit(s.copyWith(phase: GamePhase.lost, result: result));
+  /// The rock lands: a hard enough shot breaks some glass, and little
+  /// people go down one after another.
+  void _playImpact(int shotNumber, double power) {
+    // Seeded from the shot and the level, so a replay of the same shot
+    // lands in the same places.
+    final random = math.Random(shotNumber * 31 + state.levelIndex);
+    Offset pickSpotNearMiddleOfView() => Offset(
+      _viewSize.width * (0.42 + random.nextDouble() * 0.2),
+      _viewSize.height * (0.36 + random.nextDouble() * 0.2),
+    );
+
+    if (power > _glassBreakingPower) {
+      update(
+        (current) =>
+            current.copyWith(score: current.score + Scoring.glassBroken),
+      );
+      send(
+        BlockDestroyed(
+          material: BlockMaterial.glass,
+          points: Scoring.glassBroken,
+          screenPosition: pickSpotNearMiddleOfView(),
+        ),
+      );
+    }
+    final knockOutCount = _knockOutsFor(power);
+    for (var i = 0; i < knockOutCount; i++) {
+      _after(
+        _knockOutGapMilliseconds * i,
+        () => _knockOutVillager(i, pickSpotNearMiddleOfView),
+      );
+    }
+  }
+
+  /// How many little people a shot of [power] knocks over.
+  static int _knockOutsFor(double power) {
+    if (power > 0.75) return 2;
+    if (power > 0.3) return 1;
+    return 0;
+  }
+
+  /// Knocks over one little person, if any is still standing. [knockOutIndex]
+  /// only varies which kind of villager it is said to be.
+  void _knockOutVillager(int knockOutIndex, Offset Function() pickSpot) {
+    if (state.villagersRemaining <= 0) return;
+    update(
+      (current) => current.copyWith(
+        villagersRemaining: current.villagersRemaining - 1,
+        score: current.score + Scoring.villagerKnockedOut,
+      ),
+    );
+    send(
+      VillagerKnockedOut(
+        kind: VillagerKind.values[knockOutIndex % VillagerKind.values.length],
+        points: Scoring.villagerKnockedOut,
+        remaining: state.villagersRemaining,
+        screenPosition: pickSpot(),
+      ),
+    );
+  }
+
+  /// With the shot played out: a win if nobody is left standing, a loss if
+  /// the rocks have run out, otherwise the next rock.
+  void _endShot() {
+    final current = state;
+    final level = levels[current.levelIndex];
+    if (current.villagersRemaining <= 0) {
+      final result = _resultFromState(current, level, cleared: true);
+      emit(current.copyWith(phase: GamePhase.won, result: result));
+    } else if (current.shotsRemaining <= 0) {
+      final result = _resultFromState(current, level, cleared: false);
+      emit(current.copyWith(phase: GamePhase.lost, result: result));
     } else {
-      emit(s.copyWith(phase: GamePhase.aiming));
+      emit(current.copyWith(phase: GamePhase.aiming));
     }
   }
 
   LevelResult _resultFromState(
-    HudState s,
+    HudState hudState,
     LevelInfo level, {
     required bool cleared,
   }) {
-    final down = s.villagersTotal - s.villagersRemaining;
-    final glass = (s.score - down * Scoring.villager) ~/ Scoring.glassBroken;
+    final knockedDown = hudState.villagersTotal - hudState.villagersRemaining;
+    // A pretend shot only ever scores for little people and for glass, so
+    // whatever the little people do not account for was glass.
+    final glassBroken =
+        (hudState.score - knockedDown * Scoring.villagerKnockedOut) ~/
+        Scoring.glassBroken;
     return resultFor(
-      s.levelIndex,
-      shotsUsed: s.shotsUsed,
+      hudState.levelIndex,
+      shotsUsed: hudState.shotsUsed,
       cleared: cleared,
-      villagersDown: down,
-      glassBroken: glass,
+      villagersDown: knockedDown,
+      glassBroken: glassBroken,
     );
   }
 
@@ -420,16 +514,22 @@ class FakeGameController implements GameController {
   void runDemo() {
     _cancelTimers();
     boot(milliseconds: 1500);
-    var t = 3600;
-    _after(t, () => startLevelForDemo(0));
-    t += 2800;
+    // The time, from now, of the next thing the demo does.
+    var atMilliseconds = 3600;
+    _after(atMilliseconds, () => startLevelForDemo(0));
+    atMilliseconds += 2800;
+    const pullSteps = 20;
     for (final power in const [0.45, 0.95]) {
-      for (var i = 1; i <= 20; i++) {
-        _after(t + i * 40, () => _pullTo(power * i / 20));
+      // Draws the sling back a step at a time, holds it, and lets go.
+      for (var step = 1; step <= pullSteps; step++) {
+        _after(
+          atMilliseconds + step * 40,
+          () => _pullTo(power * step / pullSteps),
+        );
       }
-      t += 1200;
-      _after(t, _release);
-      t += 3200;
+      atMilliseconds += 1200;
+      _after(atMilliseconds, _release);
+      atMilliseconds += 3200;
     }
   }
 
@@ -437,10 +537,13 @@ class FakeGameController implements GameController {
   /// off.
   void startLevelForDemo(int index) {
     beginLevel(index, phase: GamePhase.intro);
-    _after(2200, () => update((s) => s.copyWith(phase: GamePhase.aiming)));
+    _after(2200, _startAiming);
   }
 }
 
+/// Stands where the 3D view would be. It paints the backdrop, counts the
+/// pointer events that reach it and, when the fake is simulating, turns
+/// drags into pulls of the sling.
 class _FakeView extends StatefulWidget {
   const _FakeView(this.controller);
 
@@ -451,37 +554,39 @@ class _FakeView extends StatefulWidget {
 }
 
 class _FakeViewState extends State<_FakeView> {
+  /// A drag this long, as a share of the height of the view, is a full pull.
+  static const double _fullPullDragFraction = 0.4;
+
   Offset _dragStart = Offset.zero;
 
   @override
   Widget build(BuildContext context) {
-    final c = widget.controller;
+    final game = widget.controller;
     return LayoutBuilder(
       builder: (context, constraints) {
-        if (constraints.biggest.isFinite) c._viewSize = constraints.biggest;
+        if (constraints.biggest.isFinite) game._viewSize = constraints.biggest;
         return Listener(
           behavior: HitTestBehavior.opaque,
-          onPointerDown: (_) => c.viewPointerDowns++,
+          onPointerDown: (_) => game.viewPointerDowns++,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onPanStart: (details) {
-              c.viewDragStarts++;
+              game.viewDragStarts++;
               _dragStart = details.localPosition;
             },
             onPanUpdate: (details) {
-              c.viewDragUpdates++;
-              if (c.simulate) {
-                c._pullTo(
-                  (details.localPosition - _dragStart).distance /
-                      (c._viewSize.height * 0.4),
-                );
-              }
+              game.viewDragUpdates++;
+              if (!game.simulate) return;
+              final dragLength = (details.localPosition - _dragStart).distance;
+              final fullPullLength =
+                  game._viewSize.height * _fullPullDragFraction;
+              game._pullTo(dragLength / fullPullLength);
             },
             onPanEnd: (_) {
-              if (c.simulate) c._release();
+              if (game.simulate) game._release();
             },
             child: CustomPaint(
-              painter: _BackdropPainter(c.backdrop),
+              painter: _BackdropPainter(game.backdrop),
               child: const SizedBox.expand(),
             ),
           ),
@@ -491,16 +596,47 @@ class _FakeViewState extends State<_FakeView> {
   }
 }
 
+/// Paints a [FakeBackdrop]. Everything is placed and sized as a share of the
+/// canvas, so the picture is the same at every window size.
 class _BackdropPainter extends CustomPainter {
-  const _BackdropPainter(this.kind);
+  const _BackdropPainter(this.backdrop);
 
-  final FakeBackdrop kind;
+  final FakeBackdrop backdrop;
+
+  /// Wood, stone, glass and a few loud colours, for blocks and litter.
+  static const List<Color> _clutterColors = [
+    Color(0xFFD9A05B),
+    Color(0xFFA56A2E),
+    Color(0xFF9AA3AD),
+    Color(0xFF6E7781),
+    Color(0xFF9FE8F5),
+    Color(0xFFE2503C),
+    Color(0xFFF7F1E3),
+  ];
 
   @override
   void paint(Canvas canvas, Size size) {
-    final rect = Offset.zero & size;
+    _paintSkyAndGrass(canvas, size);
+    if (backdrop == FakeBackdrop.gradient) return;
+
+    // A fixed seed: the clutter looks random but is the same picture every
+    // time, so screenshots can be compared. Every step below takes its
+    // numbers from this one source, so their order is part of the picture.
+    final random = math.Random(7);
+    _paintSunAndClouds(canvas, size, random);
+    _paintClashingHills(canvas, size, random);
+    _paintTrees(canvas, size, random);
+    _paintBlockTowers(canvas, size, random);
+    _paintGroundClutter(canvas, size, random);
+    _paintSpeckle(canvas, size, random);
+    _paintSlingshot(canvas, size);
+  }
+
+  /// Sky above the horizon and grass below it, each fading top to bottom.
+  void _paintSkyAndGrass(Canvas canvas, Size size) {
+    final wholeCanvas = Offset.zero & size;
     canvas.drawRect(
-      rect,
+      wholeCanvas,
       Paint()
         ..shader = const LinearGradient(
           begin: Alignment.topCenter,
@@ -511,143 +647,184 @@ class _BackdropPainter extends CustomPainter {
             Color(0xFF8FD460),
             Color(0xFF55AE3A),
           ],
+          // The two stops a hair apart are the horizon: a hard edge.
           stops: [0, 0.55, 0.56, 1],
-        ).createShader(rect),
+        ).createShader(wholeCanvas),
     );
-    if (kind == FakeBackdrop.gradient) return;
+  }
 
-    final w = size.width;
-    final h = size.height;
-    final rng = math.Random(7);
-    final ink = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = h * 0.004
-      ..color = const Color(0xFF2A1A10);
-
-    // Sun and clouds.
+  void _paintSunAndClouds(Canvas canvas, Size size, math.Random random) {
+    final width = size.width;
+    final height = size.height;
     canvas.drawCircle(
-      Offset(w * 0.82, h * 0.16),
-      h * 0.09,
+      Offset(width * 0.82, height * 0.16),
+      height * 0.09,
       Paint()..color = const Color(0xFFFFF3B0),
     );
-    for (var i = 0; i < 9; i++) {
-      final c = Offset(
-        rng.nextDouble() * w,
-        h * (0.04 + rng.nextDouble() * 0.3),
+    for (var cloud = 0; cloud < 9; cloud++) {
+      final cloudCenter = Offset(
+        random.nextDouble() * width,
+        height * (0.04 + random.nextDouble() * 0.3),
       );
-      for (var j = 0; j < 4; j++) {
+      // Four puffs in a row, every other one a little higher.
+      for (var puff = 0; puff < 4; puff++) {
+        final puffOffset = Offset(
+          (puff - 1.5) * height * 0.05,
+          (puff.isEven ? 0 : -1) * height * 0.02,
+        );
         canvas.drawOval(
           Rect.fromCenter(
-            center:
-                c +
-                Offset((j - 1.5) * h * 0.05, (j.isEven ? 0 : -1) * h * 0.02),
-            width: h * 0.13,
-            height: h * 0.07,
+            center: cloudCenter + puffOffset,
+            width: height * 0.13,
+            height: height * 0.07,
           ),
           Paint()..color = const Color(0xFFFFFFFF),
         );
       }
     }
-    // Hills in clashing greens.
-    for (var i = 0; i < 6; i++) {
-      final cx = rng.nextDouble() * w;
-      final r = h * (0.25 + rng.nextDouble() * 0.3);
+  }
+
+  /// Hills in greens that do not go together. Each is a big circle sunk so
+  /// that only its top shows over the horizon.
+  void _paintClashingHills(Canvas canvas, Size size, math.Random random) {
+    final width = size.width;
+    final height = size.height;
+    for (var hill = 0; hill < 6; hill++) {
+      final centerX = random.nextDouble() * width;
+      final radius = height * (0.25 + random.nextDouble() * 0.3);
       canvas.drawCircle(
-        Offset(cx, h * 0.62 + r * 0.72),
-        r,
+        Offset(centerX, height * 0.62 + radius * 0.72),
+        radius,
         Paint()
           ..color = Color.lerp(
             const Color(0xFF2F8F3A),
             const Color(0xFFB6E35A),
-            rng.nextDouble(),
+            random.nextDouble(),
           )!,
       );
     }
-    // Trees.
-    for (var i = 0; i < 26; i++) {
-      final x = rng.nextDouble() * w;
-      final y = h * (0.5 + rng.nextDouble() * 0.16);
-      final s = h * (0.03 + rng.nextDouble() * 0.04);
+  }
+
+  void _paintTrees(Canvas canvas, Size size, math.Random random) {
+    final width = size.width;
+    final height = size.height;
+    for (var tree = 0; tree < 26; tree++) {
+      // The crown is centred on the top of the trunk.
+      final trunkX = random.nextDouble() * width;
+      final trunkTop = height * (0.5 + random.nextDouble() * 0.16);
+      final treeSize = height * (0.03 + random.nextDouble() * 0.04);
       canvas.drawRect(
-        Rect.fromLTWH(x - s * 0.12, y, s * 0.24, s),
+        Rect.fromLTWH(
+          trunkX - treeSize * 0.12,
+          trunkTop,
+          treeSize * 0.24,
+          treeSize,
+        ),
         Paint()..color = const Color(0xFF6B4423),
       );
       canvas.drawCircle(
-        Offset(x, y),
-        s * 0.6,
+        Offset(trunkX, trunkTop),
+        treeSize * 0.6,
         Paint()..color = const Color(0xFF1F6B2B),
       );
+      // A lighter patch on the crown, up and to the left.
       canvas.drawCircle(
-        Offset(x - s * 0.2, y - s * 0.2),
-        s * 0.3,
+        Offset(trunkX - treeSize * 0.2, trunkTop - treeSize * 0.2),
+        treeSize * 0.3,
         Paint()..color = const Color(0xFF58B845),
       );
     }
-    // A block structure, wood and stone and glass, in the middle distance.
-    const palette = [
-      Color(0xFFD9A05B),
-      Color(0xFFA56A2E),
-      Color(0xFF9AA3AD),
-      Color(0xFF6E7781),
-      Color(0xFF9FE8F5),
-      Color(0xFFE2503C),
-      Color(0xFFF7F1E3),
-    ];
-    final unit = h * 0.055;
+  }
+
+  /// A block structure, wood and stone and glass, in the middle distance.
+  void _paintBlockTowers(Canvas canvas, Size size, math.Random random) {
+    final width = size.width;
+    final height = size.height;
+    final blockOutline = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = height * 0.004
+      ..color = const Color(0xFF2A1A10);
+    // Every block is one unit high and one to three units wide.
+    final unit = height * 0.055;
     for (var tower = 0; tower < 5; tower++) {
-      final baseX = w * (0.26 + tower * 0.115);
-      final floors = 3 + rng.nextInt(5);
-      for (var f = 0; f < floors; f++) {
-        final bw = unit * (1 + rng.nextInt(3));
+      final towerX = width * (0.26 + tower * 0.115);
+      final floorCount = 3 + random.nextInt(5);
+      for (var floor = 0; floor < floorCount; floor++) {
+        final blockWidth = unit * (1 + random.nextInt(3));
+        // Nudged sideways by a random amount, so the tower looks unsteady.
         final block = Rect.fromLTWH(
-          baseX + rng.nextDouble() * unit - bw / 2,
-          h * 0.70 - (f + 1) * unit,
-          bw,
+          towerX + random.nextDouble() * unit - blockWidth / 2,
+          height * 0.70 - (floor + 1) * unit,
+          blockWidth,
           unit,
         );
         canvas.drawRect(
           block,
-          Paint()..color = palette[rng.nextInt(palette.length)],
+          Paint()
+            ..color = _clutterColors[random.nextInt(_clutterColors.length)],
         );
-        canvas.drawRect(block, ink);
+        canvas.drawRect(block, blockOutline);
       }
     }
-    // Ground clutter: flowers, stones, stripes of shadow.
-    for (var i = 0; i < 260; i++) {
-      final p = Offset(
-        rng.nextDouble() * w,
-        h * (0.6 + rng.nextDouble() * 0.4),
+  }
+
+  /// Dots of every colour scattered over the grass, for flowers and stones.
+  void _paintGroundClutter(Canvas canvas, Size size, math.Random random) {
+    final width = size.width;
+    final height = size.height;
+    for (var dot = 0; dot < 260; dot++) {
+      final position = Offset(
+        random.nextDouble() * width,
+        height * (0.6 + random.nextDouble() * 0.4),
       );
       canvas.drawCircle(
-        p,
-        h * (0.003 + rng.nextDouble() * 0.006),
-        Paint()..color = palette[rng.nextInt(palette.length)],
+        position,
+        height * (0.003 + random.nextDouble() * 0.006),
+        Paint()..color = _clutterColors[random.nextInt(_clutterColors.length)],
       );
     }
-    // Speckle over everything, like film grain turned up too far.
-    for (var i = 0; i < 5200; i++) {
-      final p = Offset(rng.nextDouble() * w, rng.nextDouble() * h);
-      final light = rng.nextBool();
+  }
+
+  /// Speckle over everything, like film grain turned up too far.
+  void _paintSpeckle(Canvas canvas, Size size, math.Random random) {
+    final width = size.width;
+    final height = size.height;
+    for (var speck = 0; speck < 5200; speck++) {
+      final position = Offset(
+        random.nextDouble() * width,
+        random.nextDouble() * height,
+      );
+      final isLight = random.nextBool();
+      final speckColor = isLight
+          ? const Color(0xFFFFFFFF)
+          : const Color(0xFF000000);
       canvas.drawRect(
-        Rect.fromLTWH(p.dx, p.dy, h * 0.004, h * 0.004),
+        Rect.fromLTWH(position.dx, position.dy, height * 0.004, height * 0.004),
         Paint()
-          ..color = (light ? const Color(0xFFFFFFFF) : const Color(0xFF000000))
-              .withValues(alpha: 0.10 + rng.nextDouble() * 0.25),
+          ..color = speckColor.withValues(
+            alpha: 0.10 + random.nextDouble() * 0.25,
+          ),
       );
     }
-    // The slingshot, front and centre at the bottom.
-    final fork = Paint()
+  }
+
+  /// The slingshot, front and centre at the bottom: a stem that runs off
+  /// the canvas and two prongs.
+  void _paintSlingshot(Canvas canvas, Size size) {
+    final width = size.width;
+    final height = size.height;
+    final wood = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = h * 0.035
+      ..strokeWidth = height * 0.035
       ..strokeCap = StrokeCap.round
       ..color = const Color(0xFF7A4A21);
-    final stem = Offset(w * 0.5, h * 1.02);
-    final joint = Offset(w * 0.5, h * 0.86);
-    canvas.drawLine(stem, joint, fork);
-    canvas.drawLine(joint, Offset(w * 0.44, h * 0.74), fork);
-    canvas.drawLine(joint, Offset(w * 0.56, h * 0.74), fork);
+    final stemBottom = Offset(width * 0.5, height * 1.02);
+    final fork = Offset(width * 0.5, height * 0.86);
+    canvas.drawLine(stemBottom, fork, wood);
+    canvas.drawLine(fork, Offset(width * 0.44, height * 0.74), wood);
+    canvas.drawLine(fork, Offset(width * 0.56, height * 0.74), wood);
   }
 
   @override
-  bool shouldRepaint(_BackdropPainter old) => old.kind != kind;
+  bool shouldRepaint(_BackdropPainter old) => old.backdrop != backdrop;
 }

@@ -7,6 +7,9 @@ import 'package:vector_math/vector_math.dart' as vm;
 
 import 'fake_backend.dart';
 
+/// The three sounds that share the impact family's voice budget.
+const impactSounds = [Sfx.impactWood, Sfx.impactStone, Sfx.impactGround];
+
 void main() {
   group('load', () {
     test('starts the backend and preloads all 32 files, each once', () async {
@@ -118,9 +121,7 @@ void main() {
       for (var i = 0; i < 40; i++) {
         rig.audio.play(Sfx.impactWood);
         rig.advance(100);
-        for (final voice in rig.backend.oneShots) {
-          voice.finish();
-        }
+        rig.backend.finishAllOneShots();
       }
       expect(rig.playedFiles.toSet(), {'impact_wood_1', 'impact_wood_3'});
       expect(rig.playedFiles.length, 40);
@@ -157,7 +158,11 @@ void main() {
         final logged = rig.logs.length;
         rig.backend.throwOnUse = true;
 
-        for (var i = 0; i < 3; i++) {
+        const rounds = 3;
+        const callsPerRound = 6;
+        // pauseAll and resumeAll fail as the same kind, setPaused.
+        const kindsOfFailure = 5;
+        for (var i = 0; i < rounds; i++) {
           rig.audio
             ..play(Sfx.impactStone)
             ..setLoop(SfxLoop.ambientMeadow, volume: 0.5)
@@ -168,8 +173,8 @@ void main() {
           rig.advance(200);
         }
         // One line per kind of failure, not one per call.
-        expect(rig.logs.length - logged, 5);
-        expect(rig.audio.stats.errors, 18);
+        expect(rig.logs.length - logged, kindsOfFailure);
+        expect(rig.audio.stats.errors, rounds * callsPerRound);
       },
     );
   });
@@ -227,10 +232,9 @@ void main() {
         expect(pitch, inInclusiveRange(1.2 * (1 - jitter), 1.2 * (1 + jitter)));
       }
       expect(pitches.toSet().length, greaterThan(50));
-      final spread =
-          pitches.reduce((a, b) => a > b ? a : b) -
-          pitches.reduce((a, b) => a < b ? a : b);
-      expect(spread, greaterThan(1.2 * jitter));
+      final highest = pitches.reduce((a, b) => a > b ? a : b);
+      final lowest = pitches.reduce((a, b) => a < b ? a : b);
+      expect(highest - lowest, greaterThan(1.2 * jitter));
     });
 
     test('leaves the pitch of interface sounds and stars alone', () async {
@@ -246,12 +250,12 @@ void main() {
       'places world sounds, and plays them flat without a position',
       () async {
         final rig = await AudioRig.loaded();
-        final where = vm.Vector3(3, 1, -25);
-        rig.audio.play(Sfx.impactWood, position: where);
+        final position = vm.Vector3(3, 1, -25);
+        rig.audio.play(Sfx.impactWood, position: position);
         rig.advance(100);
         rig.audio.play(Sfx.impactWood);
 
-        expect(rig.backend.oneShots[0].position, where);
+        expect(rig.backend.oneShots[0].position, position);
         expect(rig.backend.oneShots[0].channel, AudioChannel.world);
         expect(rig.backend.oneShots[1].position, isNull);
       },
@@ -327,7 +331,7 @@ void main() {
         final voice = rig.backend.oneShots.single;
         expect(voice.volume, closeTo(gain, 1e-9));
         expect(voice.volumeFades, hasLength(1));
-        expect(voice.volumeFades.single.$2, MixLimits.boostFade);
+        expect(voice.volumeFades.single.duration, MixLimits.boostFade);
         expect(rig.audio.stats.boosted, 1);
         expect(rig.audio.stats.gated, 1);
       },
@@ -336,10 +340,7 @@ void main() {
     test('a burst in one frame starts each sound once', () async {
       final rig = await AudioRig.loaded();
       for (var i = 0; i < 40; i++) {
-        rig.audio.play(
-          [Sfx.impactWood, Sfx.impactStone, Sfx.impactGround][i % 3],
-          volume: 0.3 + (i % 7) / 10,
-        );
+        rig.audio.play(impactSounds[i % 3], volume: 0.3 + (i % 7) / 10);
       }
       expect(rig.backend.oneShots, hasLength(3));
       expect(rig.audio.stats.gated + rig.audio.stats.boosted, 37);
@@ -351,12 +352,11 @@ void main() {
       'a family never holds more than its cap; the oldest gives way',
       () async {
         final rig = await AudioRig.loaded();
-        const sounds = [Sfx.impactWood, Sfx.impactStone, Sfx.impactGround];
         final cap = SfxFamily.impact.maxVoices;
 
         // Sixty impacts, 20 ms apart, none of which ends by itself.
         for (var i = 0; i < 60; i++) {
-          rig.audio.play(sounds[i % 3]);
+          rig.audio.play(impactSounds[i % 3]);
           rig.advance(20);
           expect(
             rig.audio.liveVoices(SfxFamily.impact),
@@ -395,9 +395,7 @@ void main() {
         rig.advance(100);
       }
       expect(rig.audio.liveVoices(SfxFamily.glass), 3);
-      for (final voice in rig.backend.oneShots) {
-        voice.finish();
-      }
+      rig.backend.finishAllOneShots();
       expect(rig.audio.liveVoices(SfxFamily.glass), 0);
 
       rig.audio.play(Sfx.glassBreak);
@@ -458,9 +456,7 @@ void main() {
           rig.audio.play(Sfx.impactWood);
           rig.advance(50);
         }
-        for (final voice in rig.backend.oneShots) {
-          voice.finish();
-        }
+        rig.backend.finishAllOneShots();
         rig.audio.play(Sfx.impactWood);
         expect(
           rig.backend.oneShots.last.volume,
@@ -471,10 +467,9 @@ void main() {
 
     test('the sum of a sixty-impact collapse stays bounded', () async {
       final rig = await AudioRig.loaded();
-      const sounds = [Sfx.impactWood, Sfx.impactStone, Sfx.impactGround];
       var worstPower = 0.0;
       for (var i = 0; i < 60; i++) {
-        rig.audio.play(sounds[i % 3], volume: 1);
+        rig.audio.play(impactSounds[i % 3], volume: 1);
         rig.advance(16);
         var power = 0.0;
         for (final voice in rig.backend.oneShots) {
@@ -530,9 +525,9 @@ void main() {
       rig.audio.setLoop(SfxLoop.rockWhoosh, volume: 0.9, pitch: 1.4);
 
       final voice = rig.backend.loops.single;
-      expect(voice.volumeFades.single.$1, closeTo(0.9 * mix.gain, 1e-9));
-      expect(voice.volumeFades.single.$2, mix.retuneFade);
-      expect(voice.pitchFades.single, (1.4, mix.retuneFade));
+      expect(voice.volumeFades.single.target, closeTo(0.9 * mix.gain, 1e-9));
+      expect(voice.volumeFades.single.duration, mix.retuneFade);
+      expect(voice.pitchFades.single, (target: 1.4, duration: mix.retuneFade));
     });
 
     test('an unchanged loop driven every frame costs no engine call', () async {
@@ -557,18 +552,20 @@ void main() {
         final rig = await AudioRig.loaded();
         rig.audio.setLoop(SfxLoop.rockWhoosh, volume: 0.1, pitch: 0.7);
         const frames = 144; // one second
+        const frameMilliseconds = 7;
         for (var frame = 1; frame <= frames; frame++) {
-          rig.advance(7);
-          final t = frame / frames;
+          rig.advance(frameMilliseconds);
+          final progress = frame / frames;
           rig.audio.setLoop(
             SfxLoop.rockWhoosh,
-            volume: 0.1 + 0.9 * t,
-            pitch: 0.7 + 0.8 * t,
+            volume: 0.1 + 0.9 * progress,
+            pitch: 0.7 + 0.8 * progress,
           );
         }
         final voice = rig.backend.loops.single;
+        const sweepMilliseconds = frames * frameMilliseconds;
         final budget =
-            frames * 7 ~/ MixLimits.minRetuneInterval.inMilliseconds + 1;
+            sweepMilliseconds ~/ MixLimits.minRetuneInterval.inMilliseconds + 1;
         expect(voice.volumeFades.length, lessThanOrEqualTo(budget));
         expect(voice.pitchFades.length, lessThanOrEqualTo(budget));
         expect(voice.volumeFades.length, greaterThan(20));
@@ -597,7 +594,7 @@ void main() {
 
         rig.advance(30);
         rig.audio.setListener(vm.Vector3.zero(), vm.Vector3(0, 0, -1));
-        expect(voice.volumeFades.single.$1, closeTo(0.4 * gain, 1e-9));
+        expect(voice.volumeFades.single.target, closeTo(0.4 * gain, 1e-9));
       },
     );
 
@@ -713,8 +710,8 @@ void main() {
   });
 
   test('SilentAudio and SoloudGameAudio are interchangeable', () {
-    final GameAudio a = const SilentAudio();
-    final GameAudio b = AudioRig().audio;
-    expect([a, b], hasLength(2));
+    final GameAudio silent = const SilentAudio();
+    final GameAudio real = AudioRig().audio;
+    expect([silent, real], hasLength(2));
   });
 }
