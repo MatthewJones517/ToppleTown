@@ -12,6 +12,7 @@ A stylized 3D physics slingshot game built with Flutter and [Flutter Scene](http
 [![Flutter Scene](https://img.shields.io/badge/Engine-flutter__scene-02569B?style=for-the-badge&logo=flutter)](https://pub.dev/packages/flutter_scene)
 [![Rapier Physics](https://img.shields.io/badge/Physics-Rapier%203D-E44D26?style=for-the-badge)](https://rapier.rs)
 [![SoLoud Audio](https://img.shields.io/badge/Audio-SoLoud-7B61FF?style=for-the-badge)](https://solhsa.com/soloud/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge)](LICENSE)
 
 <br />
 
@@ -160,3 +161,7 @@ The first command builds and verifies every model in `tools/blender/out` against
 `--install` never deletes removed assets automatically—delete obsolete files by hand if a sound or model is removed.
 
 </details>
+
+## License
+
+This project is licensed under the [MIT License](LICENSE). Bundled UI fonts (*Titan One* and *Fredoka*) are licensed under the SIL Open Font License (see `assets/fonts/`).
