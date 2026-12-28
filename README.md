@@ -8,6 +8,7 @@
 
 A stylized 3D physics slingshot game built with Flutter and [Flutter Scene](https://pub.dev/packages/flutter_scene).
 
+[![Watch the Demo](https://img.shields.io/badge/Watch-Demo%20Video-FF0000?style=for-the-badge&logo=youtube)](https://www.youtube.com/watch?v=hr-2-3200rQ)
 [![Download for Windows](https://img.shields.io/badge/Download-Windows%20x64-2ea44f?style=for-the-badge&logo=windows)](https://github.com/MatthewJones517/ToppleTown/releases/latest)
 [![Flutter Scene](https://img.shields.io/badge/Engine-flutter__scene-02569B?style=for-the-badge&logo=flutter)](https://pub.dev/packages/flutter_scene)
 [![Rapier Physics](https://img.shields.io/badge/Physics-Rapier%203D-E44D26?style=for-the-badge)](https://rapier.rs)
