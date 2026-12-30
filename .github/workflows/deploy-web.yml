@@ -1,0 +1,39 @@
+name: Deploy web build to Firebase Hosting
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Let a running deploy finish; only the newest waiting one runs after it.
+concurrency:
+  group: deploy-web
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.4
+          cache: true
+
+      - run: flutter pub get --enforce-lockfile
+
+      - run: flutter build web --wasm
+
+      # firebase.json supplies the cross-origin isolation headers that
+      # multithreaded WebAssembly needs.
+      - uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_TOPPLETOWN_40675 }}
+          projectId: toppletown-40675
+          channelId: live
